@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { createInitialState, changeDirection, advanceState } from './gameLogic'
+import {
+  createInitialState,
+  changeDirection,
+  advanceState,
+  isOppositeDirection,
+} from './gameLogic'
 
 describe('createInitialState', () => {
   it('creates snake at center with 3 segments', () => {
@@ -35,6 +40,7 @@ describe('createInitialState', () => {
     const state = createInitialState(20, 20)
     expect(state.score).toBe(0)
     expect(state.gameOver).toBe(false)
+    expect(state.won).toBe(false)
   })
 })
 
@@ -63,6 +69,12 @@ describe('changeDirection', () => {
     const updated = changeDirection(state, 'down')
     expect(updated.direction).toBe('up')
   })
+
+  it('detects opposite directions accurately', () => {
+    expect(isOppositeDirection('left', 'right')).toBe(true)
+    expect(isOppositeDirection('up', 'down')).toBe(true)
+    expect(isOppositeDirection('up', 'left')).toBe(false)
+  })
 })
 
 describe('advanceState', () => {
@@ -82,7 +94,6 @@ describe('advanceState', () => {
 
   it('triggers game over on wall collision', () => {
     let state = createInitialState(20, 20)
-    // Move right until hitting the wall
     for (let i = 0; i < 20; i++) {
       state = advanceState(state)
       if (state.gameOver) break
@@ -91,9 +102,7 @@ describe('advanceState', () => {
   })
 
   it('triggers game over on self collision', () => {
-    // Build a snake that will collide with itself
     const state = createInitialState(20, 20)
-    // Make a long snake going right, then turn into itself
     const longSnake = Array.from({ length: 5 }, (_, i) => ({
       x: 10 - i,
       y: 10,
@@ -109,7 +118,6 @@ describe('advanceState', () => {
 
   it('grows the snake when eating food', () => {
     const state = createInitialState(20, 20)
-    // Place food directly ahead
     const withFood = { ...state, food: { x: 11, y: 10 } }
     const next = advanceState(withFood)
     expect(next.snake).toHaveLength(4)
@@ -120,11 +128,32 @@ describe('advanceState', () => {
     const state = createInitialState(20, 20)
     const withFood = { ...state, food: { x: 11, y: 10 } }
     const next = advanceState(withFood)
-    // New food should not be on the snake
     const onSnake = next.snake.some(
       (p) => p.x === next.food.x && p.y === next.food.y,
     )
     expect(onSnake).toBe(false)
+  })
+
+  it('detects victory when filling the entire grid', () => {
+    const state = {
+      snake: [
+        { x: 0, y: 0 },
+        { x: 0, y: 1 },
+        { x: 1, y: 1 },
+      ],
+      food: { x: 1, y: 0 },
+      direction: 'right' as const,
+      gridWidth: 2,
+      gridHeight: 2,
+      score: 0,
+      gameOver: false,
+      won: false,
+    }
+    const next = advanceState(state)
+    expect(next.won).toBe(true)
+    expect(next.gameOver).toBe(true)
+    expect(next.snake).toHaveLength(4)
+    expect(next.score).toBe(1)
   })
 
   it('does nothing when game is already over', () => {

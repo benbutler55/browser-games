@@ -1,217 +1,178 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer } from 'react'
 import { useKeyboardShortcut } from '../../lib/useKeyboardShortcut'
 import { useLocalStorage } from '../../lib/useLocalStorage'
 import {
-  createBoard,
-  spawnPiece,
-  movePiece,
-  rotatePiece,
-  hasCollision,
-  lockPiece,
-  clearLines,
-  getRandomPiece,
-  getGhostY,
-  calculateScore,
-  BOARD_WIDTH,
   BOARD_HEIGHT,
-  type TetrisBoard,
-  type Piece,
+  BOARD_WIDTH,
+  PIECE_COLORS,
+  createInitialTetrisState,
+  getGhostY,
+  spawnPiece,
+  tetrisReducer,
+  type PieceType,
 } from './gameLogic'
 
-const COLOR_CLASSES = ['', 'piece-i', 'piece-o', 'piece-t', 'piece-s', 'piece-z', 'piece-j', 'piece-l']
+const COLOR_CLASSES = [
+  '',
+  'piece-i',
+  'piece-o',
+  'piece-t',
+  'piece-s',
+  'piece-z',
+  'piece-j',
+  'piece-l',
+]
 
-function tryWallKick(board: TetrisBoard, piece: Piece): Piece | null {
-  const rotated = rotatePiece(piece)
-  const offsets = [0, -1, 1, -2, 2]
-  for (const dx of offsets) {
-    const kicked = movePiece(rotated, dx, 0)
-    if (!hasCollision(board, kicked)) return kicked
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+}
+
+function MiniPiecePreview({ type }: { type: PieceType | null }) {
+  if (!type) {
+    return <span className="meta-note">Empty</span>
   }
-  return null
+  const shape = spawnPiece(type).shape
+  const size = shape.length
+  const colorClass = COLOR_CLASSES[PIECE_COLORS[type]]
+  return (
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateColumns: `repeat(${size}, 20px)`,
+        gap: '2px',
+        marginTop: '6px',
+      }}
+    >
+      {shape.flatMap((row, y) =>
+        row.map((val, x) => (
+          <div
+            key={`${x}-${y}`}
+            className={val ? `tetris-cell ${colorClass}` : 'tetris-cell'}
+          />
+        )),
+      )}
+    </div>
+  )
 }
 
 export function TetrisGame() {
-  const [board, setBoard] = useState<TetrisBoard>(createBoard)
-  const [piece, setPiece] = useState<Piece>(() => spawnPiece(getRandomPiece()))
-  const [nextType, setNextType] = useState(getRandomPiece)
-  const [score, setScore] = useState(0)
-  const [lines, setLines] = useState(0)
-  const [gameOver, setGameOver] = useState(false)
-  const [paused, setPaused] = useState(false)
+  const [state, dispatch] = useReducer(
+    (s: ReturnType<typeof createInitialTetrisState>, a: Parameters<typeof tetrisReducer>[1]) =>
+      tetrisReducer(s, a),
+    undefined,
+    () => createInitialTetrisState(),
+  )
   const [highScore, setHighScore] = useLocalStorage('tetris-high-score', 0)
-  const tickRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
-  const level = Math.floor(lines / 10)
+  const level = Math.floor(state.lines / 10)
   const speed = Math.max(100, 800 - level * 70)
 
-  const spawnNext = useCallback(
-    (currentBoard: TetrisBoard) => {
-      const newPiece = spawnPiece(nextType)
-      if (hasCollision(currentBoard, newPiece)) {
-        setGameOver(true)
-        return
-      }
-      setPiece(newPiece)
-      setNextType(getRandomPiece())
-    },
-    [nextType],
-  )
-
-  const lockAndClear = useCallback(
-    (currentBoard: TetrisBoard, currentPiece: Piece) => {
-      const locked = lockPiece(currentBoard, currentPiece)
-      const { board: cleared, linesCleared } = clearLines(locked)
-      setBoard(cleared)
-      if (linesCleared > 0) {
-        const points = calculateScore(linesCleared, level)
-        setScore((s) => {
-          const newScore = s + points
-          return newScore
-        })
-        setLines((l) => l + linesCleared)
-      }
-      spawnNext(cleared)
-    },
-    [level, spawnNext],
-  )
-
   const restart = useCallback(() => {
-    const newBoard = createBoard()
-    setBoard(newBoard)
-    const newPiece = spawnPiece(getRandomPiece())
-    setPiece(newPiece)
-    setNextType(getRandomPiece())
-    setScore(0)
-    setLines(0)
-    setGameOver(false)
-    setPaused(false)
+    dispatch({ type: 'RESTART' })
   }, [])
 
   useKeyboardShortcut('r', restart)
 
   // Track high score
   useEffect(() => {
-    if (score > highScore) {
-      setHighScore(score)
+    if (state.score > highScore) {
+      setHighScore(state.score)
     }
-  }, [score, highScore, setHighScore])
+  }, [state.score, highScore, setHighScore])
 
-  // Game tick — gravity
+  // Gravity tick — pure atomic dispatch, zero stale board races
   useEffect(() => {
-    if (gameOver || paused) return
-
-    tickRef.current = setInterval(() => {
-      setPiece((prev) => {
-        const dropped = movePiece(prev, 0, 1)
-        if (!hasCollision(board, dropped)) {
-          return dropped
-        }
-        // Lock on next tick — schedule lock
-        setTimeout(() => lockAndClear(board, prev), 0)
-        return prev
-      })
+    if (state.gameOver || state.paused) return
+    const id = window.setInterval(() => {
+      dispatch({ type: 'TICK' })
     }, speed)
-
-    return () => {
-      if (tickRef.current) clearInterval(tickRef.current)
-    }
-  }, [board, gameOver, paused, speed, lockAndClear])
+    return () => window.clearInterval(id)
+  }, [state.gameOver, state.paused, speed])
 
   // Keyboard input
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if (gameOver) return
+      if (isEditableTarget(e.target)) return
+      if (state.gameOver) return
 
       if (e.key === ' ') {
         e.preventDefault()
-        setPaused((p) => !p)
+        dispatch({ type: 'TOGGLE_PAUSE' })
         return
       }
 
-      if (paused) return
+      if (state.paused) return
 
       switch (e.key) {
-        case 'ArrowLeft': {
+        case 'ArrowLeft':
           e.preventDefault()
-          setPiece((prev) => {
-            const moved = movePiece(prev, -1, 0)
-            return hasCollision(board, moved) ? prev : moved
-          })
+          dispatch({ type: 'MOVE', dx: -1, dy: 0 })
           break
-        }
-        case 'ArrowRight': {
+        case 'ArrowRight':
           e.preventDefault()
-          setPiece((prev) => {
-            const moved = movePiece(prev, 1, 0)
-            return hasCollision(board, moved) ? prev : moved
-          })
+          dispatch({ type: 'MOVE', dx: 1, dy: 0 })
           break
-        }
-        case 'ArrowDown': {
+        case 'ArrowDown':
           e.preventDefault()
-          setPiece((prev) => {
-            const moved = movePiece(prev, 0, 1)
-            return hasCollision(board, moved) ? prev : moved
-          })
+          dispatch({ type: 'MOVE', dx: 0, dy: 1 })
           break
-        }
         case 'ArrowUp':
         case 'z':
-        case 'Z': {
+        case 'Z':
           e.preventDefault()
-          setPiece((prev) => {
-            const kicked = tryWallKick(board, prev)
-            return kicked ?? prev
-          })
+          dispatch({ type: 'ROTATE' })
           break
-        }
         case 'x':
-        case 'X': {
+        case 'X':
           e.preventDefault()
-          setPiece((prev) => {
-            const ghostY = getGhostY(board, prev)
-            const hardDropped = { ...prev, y: ghostY }
-            setTimeout(() => lockAndClear(board, hardDropped), 0)
-            return hardDropped
-          })
+          dispatch({ type: 'HARD_DROP' })
           break
-        }
+        case 'c':
+        case 'C':
+        case 'Shift':
+          e.preventDefault()
+          dispatch({ type: 'HOLD' })
+          break
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [board, gameOver, paused, lockAndClear])
+  }, [state.gameOver, state.paused])
 
-  // Build rendered board with piece and ghost
-  const ghostY = getGhostY(board, piece)
-  const displayBoard = board.map((row) => [...row])
+  // Build rendered board with ghost and current piece
+  const ghostY = getGhostY(state.board, state.piece)
+  const displayBoard = state.board.map((row) => [...row])
 
-  // Draw ghost piece
-  if (!gameOver) {
-    for (let row = 0; row < piece.shape.length; row++) {
-      for (let col = 0; col < piece.shape[row].length; col++) {
-        if (piece.shape[row][col]) {
-          const bx = piece.x + col
+  if (!state.gameOver) {
+    for (let row = 0; row < state.piece.shape.length; row++) {
+      for (let col = 0; col < state.piece.shape[row].length; col++) {
+        if (state.piece.shape[row][col]) {
+          const bx = state.piece.x + col
           const by = ghostY + row
-          if (by >= 0 && by < BOARD_HEIGHT && bx >= 0 && bx < BOARD_WIDTH && displayBoard[by][bx] === 0) {
-            displayBoard[by][bx] = -1 // ghost marker
+          if (
+            by >= 0 &&
+            by < BOARD_HEIGHT &&
+            bx >= 0 &&
+            bx < BOARD_WIDTH &&
+            displayBoard[by][bx] === 0
+          ) {
+            displayBoard[by][bx] = -1
           }
         }
       }
     }
-  }
-
-  // Draw current piece
-  if (!gameOver) {
-    for (let row = 0; row < piece.shape.length; row++) {
-      for (let col = 0; col < piece.shape[row].length; col++) {
-        if (piece.shape[row][col]) {
-          const bx = piece.x + col
-          const by = piece.y + row
+    const pieceColor = PIECE_COLORS[state.piece.type]
+    for (let row = 0; row < state.piece.shape.length; row++) {
+      for (let col = 0; col < state.piece.shape[row].length; col++) {
+        if (state.piece.shape[row][col]) {
+          const bx = state.piece.x + col
+          const by = state.piece.y + row
           if (by >= 0 && by < BOARD_HEIGHT && bx >= 0 && bx < BOARD_WIDTH) {
-            const colorMap: Record<string, number> = { I: 1, O: 2, T: 3, S: 4, Z: 5, J: 6, L: 7 }
-            displayBoard[by][bx] = colorMap[piece.type]
+            displayBoard[by][bx] = pieceColor
           }
         }
       }
@@ -223,32 +184,13 @@ export function TetrisGame() {
     for (let x = 0; x < BOARD_WIDTH; x++) {
       const val = displayBoard[y][x]
       let className = 'tetris-cell'
-      if (val === -1) {
-        className = 'tetris-cell piece-ghost'
-      } else if (val > 0) {
-        className = `tetris-cell ${COLOR_CLASSES[val]}`
-      }
+      if (val === -1) className = 'tetris-cell piece-ghost'
+      else if (val > 0) className = `tetris-cell ${COLOR_CLASSES[val]}`
       cells.push(<div key={`${x},${y}`} className={className} />)
     }
   }
 
-  // Next piece preview
-  const nextShape = spawnPiece(nextType).shape
-  const nextPreviewCells: React.JSX.Element[] = []
-  const colorMap: Record<string, number> = { I: 1, O: 2, T: 3, S: 4, Z: 5, J: 6, L: 7 }
-  const previewSize = nextShape.length
-  for (let y = 0; y < previewSize; y++) {
-    for (let x = 0; x < previewSize; x++) {
-      const val = nextShape[y]?.[x]
-      let className = 'tetris-cell'
-      if (val) {
-        className = `tetris-cell ${COLOR_CLASSES[colorMap[nextType]]}`
-      }
-      nextPreviewCells.push(<div key={`next-${x}-${y}`} className={className} />)
-    }
-  }
-
-  const statusText = gameOver ? 'Game over' : paused ? 'Paused' : ''
+  const statusText = state.gameOver ? 'Game over' : state.paused ? 'Paused' : ''
 
   return (
     <div className="tetris-layout">
@@ -261,13 +203,74 @@ export function TetrisGame() {
           </p>
         )}
 
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          {!gameOver && (
-            <button className="btn" onClick={() => setPaused((p) => !p)}>
-              {paused ? 'Resume' : 'Pause'}
+        <div className="tetris-touch-bar" aria-label="Touch controls">
+          <button
+            type="button"
+            className="btn"
+            aria-label="Move left"
+            disabled={state.gameOver || state.paused}
+            onClick={() => dispatch({ type: 'MOVE', dx: -1, dy: 0 })}
+          >
+            ◀
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Rotate piece"
+            disabled={state.gameOver || state.paused}
+            onClick={() => dispatch({ type: 'ROTATE' })}
+          >
+            ↻
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Move right"
+            disabled={state.gameOver || state.paused}
+            onClick={() => dispatch({ type: 'MOVE', dx: 1, dy: 0 })}
+          >
+            ▶
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Soft drop"
+            disabled={state.gameOver || state.paused}
+            onClick={() => dispatch({ type: 'MOVE', dx: 0, dy: 1 })}
+          >
+            ▼
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Hard drop"
+            disabled={state.gameOver || state.paused}
+            onClick={() => dispatch({ type: 'HARD_DROP' })}
+          >
+            ⤓ Drop
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Hold piece"
+            disabled={state.gameOver || state.paused || state.holdUsed}
+            onClick={() => dispatch({ type: 'HOLD' })}
+          >
+            Hold
+          </button>
+        </div>
+
+        <div className="action-row">
+          {!state.gameOver && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => dispatch({ type: 'TOGGLE_PAUSE' })}
+            >
+              {state.paused ? 'Resume' : 'Pause'}
             </button>
           )}
-          <button className="btn" onClick={restart}>
+          <button type="button" className="primary-button" onClick={restart}>
             New game
           </button>
         </div>
@@ -276,11 +279,11 @@ export function TetrisGame() {
       <div className="tetris-side">
         <div className="stat-card">
           <span className="stat-label">Score</span>
-          <span className="stat-value">{score}</span>
+          <span className="stat-value">{state.score}</span>
         </div>
         <div className="stat-card">
           <span className="stat-label">Lines</span>
-          <span className="stat-value">{lines}</span>
+          <span className="stat-value">{state.lines}</span>
         </div>
         <div className="stat-card">
           <span className="stat-label">Level</span>
@@ -291,16 +294,15 @@ export function TetrisGame() {
           <span className="stat-value">{highScore}</span>
         </div>
         <div className="stat-card">
+          <span className="stat-label">Hold (C)</span>
+          <MiniPiecePreview type={state.held} />
+        </div>
+        <div className="stat-card">
           <span className="stat-label">Next</span>
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: `repeat(${previewSize}, 24px)`,
-              gap: '2px',
-              marginTop: '8px',
-            }}
-          >
-            {nextPreviewCells}
+          <div style={{ display: 'grid', gap: '10px' }}>
+            {state.queue.slice(0, 3).map((t, idx) => (
+              <MiniPiecePreview key={`${t}-${idx}`} type={t} />
+            ))}
           </div>
         </div>
       </div>
@@ -309,18 +311,18 @@ export function TetrisGame() {
         <article className="game-detail">
           <strong>How to play</strong>
           <ul className="rule-list">
-            <li>Move falling pieces left and right with arrow keys.</li>
-            <li>Rotate pieces with Up arrow or Z. Hard-drop with X.</li>
-            <li>Complete a full horizontal row to clear it and earn points.</li>
-            <li>The game ends when new pieces can no longer fit on the board.</li>
+            <li>Move falling pieces with Left/Right arrows and soft-drop with Down.</li>
+            <li>Rotate with Up or Z (with wall &amp; floor kicks). Hard-drop with X.</li>
+            <li>Stash a piece for later with C or Shift (once per drop).</li>
+            <li>Use the on-screen touch bar on mobile devices.</li>
           </ul>
         </article>
 
         <article className="game-detail">
           <strong>Tips</strong>
           <ul className="rule-list">
-            <li>Keep the board flat — avoid leaving deep gaps in one column.</li>
-            <li>The ghost piece shows where your block will land. Use it to plan drops.</li>
+            <li>Pieces use a 7-bag randomizer so you never wait long for an I-piece.</li>
+            <li>Keep the board flat and save your Hold slot for emergency line clears.</li>
             <li>Speed increases every 10 lines. Clearing four lines at once scores the most.</li>
             <li>Press Space to pause and R to restart.</li>
           </ul>

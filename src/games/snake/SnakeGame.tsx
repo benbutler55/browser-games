@@ -5,51 +5,80 @@ import {
   advanceState,
   changeDirection,
   createInitialState,
+  isOppositeDirection,
   type Direction,
   type SnakeState,
 } from './gameLogic'
 
 const GRID_WIDTH = 20
 const GRID_HEIGHT = 20
-const TICK_MS = 120
+
+type SpeedKey = 'chill' | 'classic' | 'turbo'
+
+const SPEED_MS: Record<SpeedKey, number> = {
+  chill: 160,
+  classic: 120,
+  turbo: 80,
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+}
 
 export function SnakeGame() {
   const [state, setState] = useState<SnakeState>(() =>
     createInitialState(GRID_WIDTH, GRID_HEIGHT),
   )
   const [paused, setPaused] = useState(false)
+  const [speed, setSpeed] = useLocalStorage<SpeedKey>('snake-speed', 'classic')
   const [highScore, setHighScore] = useLocalStorage('snake-high-score', 0)
   const directionQueue = useRef<Direction[]>([])
+  const currentDirectionRef = useRef<Direction>(state.direction)
   const boardRef = useRef<HTMLDivElement>(null)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
 
+  useEffect(() => {
+    currentDirectionRef.current = state.direction
+  }, [state.direction])
+
+  const enqueueDirection = useCallback((dir: Direction) => {
+    const queue = directionQueue.current
+    if (queue.length >= 2) return
+    const referenceDir = queue.length > 0 ? queue[queue.length - 1] : currentDirectionRef.current
+    if (referenceDir === dir || isOppositeDirection(referenceDir, dir)) return
+    queue.push(dir)
+  }, [])
+
   const restart = useCallback(() => {
-    setState(createInitialState(GRID_WIDTH, GRID_HEIGHT))
+    const fresh = createInitialState(GRID_WIDTH, GRID_HEIGHT)
+    setState(fresh)
     setPaused(false)
     directionQueue.current = []
+    currentDirectionRef.current = fresh.direction
   }, [])
 
   useKeyboardShortcut('r', restart)
 
-  // Game tick
+  // Game tick — pop at most ONE direction per tick to prevent rapid U-turn suicide
   useEffect(() => {
     if (state.gameOver || paused) return
 
     const id = setInterval(() => {
       setState((prev) => {
         let current = prev
-        // Process direction queue
-        while (directionQueue.current.length > 0) {
+        if (directionQueue.current.length > 0) {
           const dir = directionQueue.current.shift()!
           current = changeDirection(current, dir)
         }
-        const next = advanceState(current)
-        return next
+        return advanceState(current)
       })
-    }, TICK_MS)
+    }, SPEED_MS[speed])
 
     return () => clearInterval(id)
-  }, [state.gameOver, paused])
+  }, [state.gameOver, paused, speed])
 
   // Track high score
   useEffect(() => {
@@ -61,6 +90,8 @@ export function SnakeGame() {
   // Keyboard input
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (isEditableTarget(e.target)) return
+
       const map: Record<string, Direction> = {
         ArrowUp: 'up',
         ArrowDown: 'down',
@@ -87,13 +118,13 @@ export function SnakeGame() {
       const dir = map[e.key]
       if (dir) {
         e.preventDefault()
-        directionQueue.current.push(dir)
+        enqueueDirection(dir)
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [state.gameOver])
+  }, [state.gameOver, enqueueDirection])
 
   // Swipe support
   function handleTouchStart(e: React.TouchEvent) {
@@ -110,17 +141,15 @@ export function SnakeGame() {
 
     const absDx = Math.abs(dx)
     const absDy = Math.abs(dy)
-    const threshold = 30
+    const threshold = 24
 
     if (absDx < threshold && absDy < threshold) return
 
-    let dir: Direction
     if (absDx > absDy) {
-      dir = dx > 0 ? 'right' : 'left'
+      enqueueDirection(dx > 0 ? 'right' : 'left')
     } else {
-      dir = dy > 0 ? 'down' : 'up'
+      enqueueDirection(dy > 0 ? 'down' : 'up')
     }
-    directionQueue.current.push(dir)
   }
 
   // Build cell lookup
@@ -128,7 +157,7 @@ export function SnakeGame() {
   state.snake.forEach((p, i) => {
     snakeSet.set(`${p.x},${p.y}`, i === 0 ? 'head' : 'body')
   })
-  const foodKey = `${state.food.x},${state.food.y}`
+  const foodKey = state.won ? '' : `${state.food.x},${state.food.y}`
 
   const cells: React.JSX.Element[] = []
   for (let y = 0; y < GRID_HEIGHT; y++) {
@@ -143,12 +172,18 @@ export function SnakeGame() {
     }
   }
 
-  const statusText = state.gameOver ? 'Game over' : paused ? 'Paused' : ''
+  const statusText = state.won
+    ? 'Board cleared — you win!'
+    : state.gameOver
+      ? 'Game over'
+      : paused
+        ? 'Paused'
+        : ''
 
   return (
     <div className="snake-layout">
       <div className="snake-main">
-        <div className="twenty48-score-row">
+        <div className="snake-score-row">
           <div className="stat-card">
             <span className="stat-label">Score</span>
             <span className="stat-value">{state.score}</span>
@@ -161,6 +196,19 @@ export function SnakeGame() {
             <span className="stat-label">Length</span>
             <span className="stat-value">{state.snake.length}</span>
           </div>
+        </div>
+
+        <div className="mode-switch" role="group" aria-label="Snake speed">
+          {(['chill', 'classic', 'turbo'] as const).map((tier) => (
+            <button
+              key={tier}
+              type="button"
+              className={speed === tier ? 'segment-button active' : 'segment-button'}
+              onClick={() => setSpeed(tier)}
+            >
+              {tier[0].toUpperCase() + tier.slice(1)}
+            </button>
+          ))}
         </div>
 
         <div
@@ -182,13 +230,50 @@ export function SnakeGame() {
           </p>
         )}
 
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+        <div className="snake-dpad" aria-label="Directional controls">
+          <div />
+          <button
+            type="button"
+            className="btn"
+            aria-label="Move up"
+            onClick={() => enqueueDirection('up')}
+          >
+            ▲
+          </button>
+          <div />
+          <button
+            type="button"
+            className="btn"
+            aria-label="Move left"
+            onClick={() => enqueueDirection('left')}
+          >
+            ◀
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Move down"
+            onClick={() => enqueueDirection('down')}
+          >
+            ▼
+          </button>
+          <button
+            type="button"
+            className="btn"
+            aria-label="Move right"
+            onClick={() => enqueueDirection('right')}
+          >
+            ▶
+          </button>
+        </div>
+
+        <div className="action-row">
           {!state.gameOver && (
-            <button className="btn" onClick={() => setPaused((p) => !p)}>
+            <button type="button" className="btn" onClick={() => setPaused((p) => !p)}>
               {paused ? 'Resume' : 'Pause'}
             </button>
           )}
-          <button className="btn" onClick={restart}>
+          <button type="button" className="primary-button" onClick={restart}>
             New game
           </button>
         </div>
@@ -198,7 +283,7 @@ export function SnakeGame() {
         <article className="game-detail">
           <strong>How to play</strong>
           <ul className="rule-list">
-            <li>Steer the snake with arrow keys, WASD, or swipe on mobile.</li>
+            <li>Steer the snake with arrow keys, WASD, swipe, or the touch pad.</li>
             <li>Eat the red food to grow longer and increase your score.</li>
             <li>Avoid hitting the walls or your own tail — either ends the game.</li>
             <li>Press Space to pause and resume.</li>
@@ -208,9 +293,9 @@ export function SnakeGame() {
         <article className="game-detail">
           <strong>Tips</strong>
           <ul className="rule-list">
-            <li>Plan a few moves ahead — the longer you get, the less room you have.</li>
+            <li>Rapid 2-key turns are buffered one step per tick so tight U-turns stay safe.</li>
             <li>Hug the edges early so you have open space in the center later.</li>
-            <li>Avoid tight spirals that leave no escape route.</li>
+            <li>Switch between Chill, Classic, and Turbo speeds to match your pace.</li>
             <li>Press R to restart at any time.</li>
           </ul>
         </article>

@@ -1,12 +1,18 @@
 import { describe, it, expect } from 'vitest'
 import {
   createBoard,
+  createPieceBag,
+  createInitialTetrisState,
   spawnPiece,
   movePiece,
   rotatePiece,
   hasCollision,
+  tryWallKick,
   lockPiece,
   clearLines,
+  getGhostY,
+  calculateScore,
+  tetrisReducer,
   BOARD_WIDTH,
   BOARD_HEIGHT,
 } from './gameLogic'
@@ -21,6 +27,14 @@ describe('createBoard', () => {
         expect(cell).toBe(0)
       }
     }
+  })
+})
+
+describe('createPieceBag', () => {
+  it('contains all 7 unique piece types', () => {
+    const bag = createPieceBag()
+    expect(bag).toHaveLength(7)
+    expect(new Set(bag).size).toBe(7)
   })
 })
 
@@ -56,7 +70,7 @@ describe('movePiece', () => {
   })
 })
 
-describe('rotatePiece', () => {
+describe('rotatePiece and tryWallKick', () => {
   it('changes shape on rotation', () => {
     const piece = spawnPiece('T')
     const rotated = rotatePiece(piece)
@@ -72,6 +86,15 @@ describe('rotatePiece', () => {
     piece = rotatePiece(piece)
     expect(piece.rotation).toBe(0)
     expect(piece.shape).toEqual(spawnPiece('T').shape)
+  })
+
+  it('kicks an I piece upward off the floor when rotating', () => {
+    const board = createBoard()
+    const horizontalAtFloor = { ...spawnPiece('I'), y: BOARD_HEIGHT - 2 }
+    const kicked = tryWallKick(board, horizontalAtFloor)
+    expect(kicked).not.toBeNull()
+    expect(kicked!.y).toBeLessThan(horizontalAtFloor.y)
+    expect(hasCollision(board, kicked!)).toBe(false)
   })
 })
 
@@ -103,24 +126,21 @@ describe('lockPiece', () => {
     const piece = spawnPiece('T')
     const moved = movePiece(piece, 0, 1)
     const locked = lockPiece(board, moved)
-    // T piece color is 3
-    expect(locked[1][4]).toBe(3) // top center of T
-    expect(locked[2][3]).toBe(3) // bottom row of T
+    expect(locked[1][4]).toBe(3)
+    expect(locked[2][3]).toBe(3)
     expect(locked[2][4]).toBe(3)
     expect(locked[2][5]).toBe(3)
   })
 })
 
-describe('clearLines', () => {
+describe('clearLines & scoring', () => {
   it('clears full rows and returns count', () => {
     const board = createBoard()
-    // Fill bottom row
     for (let col = 0; col < BOARD_WIDTH; col++) {
       board[BOARD_HEIGHT - 1][col] = 1
     }
     const result = clearLines(board)
     expect(result.linesCleared).toBe(1)
-    // Bottom row should now be empty
     expect(result.board[BOARD_HEIGHT - 1].every((c) => c === 0)).toBe(true)
   })
 
@@ -128,6 +148,33 @@ describe('clearLines', () => {
     const board = createBoard()
     const result = clearLines(board)
     expect(result.linesCleared).toBe(0)
-    expect(result.board).toBe(board) // same reference when no change
+    expect(result.board).toBe(board)
+  })
+
+  it('calculates level-scaled score and ghostY accurately', () => {
+    expect(calculateScore(4, 2)).toBe(2400)
+    const board = createBoard()
+    const oPiece = spawnPiece('O')
+    expect(getGhostY(board, oPiece)).toBe(BOARD_HEIGHT - 2)
+  })
+})
+
+describe('tetrisReducer', () => {
+  it('handles atomic hard drop without duplicating locks', () => {
+    const state = createInitialTetrisState(() => 0.1)
+    const afterDrop = tetrisReducer(state, { type: 'HARD_DROP' }, () => 0.1)
+    expect(afterDrop.score).toBeGreaterThan(0)
+    expect(afterDrop.board.flat().some((c) => c > 0)).toBe(true)
+    expect(afterDrop.holdUsed).toBe(false)
+  })
+
+  it('supports hold piece once per drop', () => {
+    const state = createInitialTetrisState(() => 0.2)
+    const originalType = state.piece.type
+    const heldState = tetrisReducer(state, { type: 'HOLD' }, () => 0.2)
+    expect(heldState.held).toBe(originalType)
+    expect(heldState.holdUsed).toBe(true)
+    const secondHold = tetrisReducer(heldState, { type: 'HOLD' }, () => 0.2)
+    expect(secondHold).toBe(heldState)
   })
 })

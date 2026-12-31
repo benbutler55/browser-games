@@ -5,6 +5,7 @@ import {
   move,
   hasAvailableMove,
   getBestTile,
+  hasWon,
   addRandomTile,
   createEmptyBoard,
 } from './gameLogic'
@@ -29,6 +30,12 @@ describe('slideRow', () => {
   it('merges a pair', () => {
     const { row, score } = slideRow([2, 2, 0, 0])
     expect(row).toEqual([4, 0, 0, 0])
+    expect(score).toBe(4)
+  })
+
+  it('merges only the leading pair of three matching tiles', () => {
+    const { row, score } = slideRow([2, 2, 2, 0])
+    expect(row).toEqual([4, 2, 0, 0])
     expect(score).toBe(4)
   })
 
@@ -152,7 +159,7 @@ describe('hasAvailableMove', () => {
   })
 })
 
-describe('getBestTile', () => {
+describe('getBestTile & hasWon', () => {
   it('returns the highest value on the board', () => {
     const board = [
       [2, 4, 8, 16],
@@ -161,6 +168,13 @@ describe('getBestTile', () => {
       [0, 0, 0, 0],
     ]
     expect(getBestTile(board)).toBe(256)
+    expect(hasWon(board)).toBe(false)
+  })
+
+  it('detects 2048 victory', () => {
+    const board = createEmptyBoard()
+    board[0][0] = 2048
+    expect(hasWon(board)).toBe(true)
   })
 })
 

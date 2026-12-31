@@ -6,6 +6,7 @@ import {
   createInitialBoard,
   getBestTile,
   hasAvailableMove,
+  hasWon,
   move,
   type Board,
   type Direction,
@@ -13,9 +14,23 @@ import {
 
 const MAX_HISTORY = 20
 
+type HistoryEntry = {
+  board: Board
+  score: number
+  won: boolean
+  keepPlaying: boolean
+}
+
 function tileClass(value: number): string {
   if (value === 0) return 'twenty48-cell'
   return `twenty48-cell tile-${value}`
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
 }
 
 export function TwentyFortyEightGame() {
@@ -26,7 +41,7 @@ export function TwentyFortyEightGame() {
   const [gameOver, setGameOver] = useState(false)
   const [won, setWon] = useState(false)
   const [keepPlaying, setKeepPlaying] = useState(false)
-  const [history, setHistory] = useState<{ board: Board; score: number }[]>([])
+  const [history, setHistory] = useState<HistoryEntry[]>([])
   const boardRef = useRef<HTMLDivElement>(null)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
 
@@ -39,7 +54,19 @@ export function TwentyFortyEightGame() {
     setHistory([])
   }, [])
 
+  const handleUndo = useCallback(() => {
+    if (history.length === 0) return
+    const prev = history[history.length - 1]
+    setBoard(prev.board)
+    setScore(prev.score)
+    setWon(prev.won)
+    setKeepPlaying(prev.keepPlaying)
+    setHistory((h) => h.slice(0, -1))
+    setGameOver(false)
+  }, [history])
+
   useKeyboardShortcut('r', handleNewGame)
+  useKeyboardShortcut('u', handleUndo)
 
   const handleMove = useCallback(
     (direction: Direction) => {
@@ -53,7 +80,7 @@ export function TwentyFortyEightGame() {
       const newScore = score + result.score
 
       setHistory((prev) => {
-        const next = [...prev, { board, score }]
+        const next = [...prev, { board, score, won, keepPlaying }]
         if (next.length > MAX_HISTORY) next.shift()
         return next
       })
@@ -66,7 +93,7 @@ export function TwentyFortyEightGame() {
       const tile = getBestTile(newBoard)
       if (tile > bestTile) setBestTile(tile)
 
-      if (tile >= 2048 && !won && !keepPlaying) {
+      if (hasWon(newBoard) && !won && !keepPlaying) {
         setWon(true)
       }
 
@@ -77,22 +104,31 @@ export function TwentyFortyEightGame() {
     [board, score, gameOver, won, keepPlaying, bestScore, bestTile, setBestScore, setBestTile],
   )
 
-  const handleUndo = useCallback(() => {
-    if (history.length === 0) return
-    const prev = history[history.length - 1]
-    setBoard(prev.board)
-    setScore(prev.score)
-    setHistory((h) => h.slice(0, -1))
-    setGameOver(false)
-  }, [history])
-
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (isEditableTarget(e.target)) return
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        handleUndo()
+        return
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+
       const map: Record<string, Direction> = {
         ArrowUp: 'up',
         ArrowDown: 'down',
         ArrowLeft: 'left',
         ArrowRight: 'right',
+        w: 'up',
+        W: 'up',
+        s: 'down',
+        S: 'down',
+        a: 'left',
+        A: 'left',
+        d: 'right',
+        D: 'right',
       }
       const dir = map[e.key]
       if (dir) {
@@ -102,7 +138,7 @@ export function TwentyFortyEightGame() {
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [handleMove])
+  }, [handleMove, handleUndo])
 
   function handleTouchStart(e: React.TouchEvent) {
     const touch = e.touches[0]
@@ -118,7 +154,7 @@ export function TwentyFortyEightGame() {
 
     const absDx = Math.abs(dx)
     const absDy = Math.abs(dy)
-    const threshold = 30
+    const threshold = 24
 
     if (absDx < threshold && absDy < threshold) return
 
@@ -168,18 +204,26 @@ export function TwentyFortyEightGame() {
           </p>
         )}
 
-        {won && !keepPlaying && (
-          <button className="btn" onClick={() => setKeepPlaying(true)}>
-            Keep playing
-          </button>
-        )}
-
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <button className="btn" onClick={handleNewGame}>
+        <div className="action-row">
+          {won && !keepPlaying && (
+            <button
+              type="button"
+              className="primary-button"
+              onClick={() => setKeepPlaying(true)}
+            >
+              Keep playing
+            </button>
+          )}
+          <button type="button" className="primary-button" onClick={handleNewGame}>
             New game
           </button>
-          <button className="btn" onClick={handleUndo} disabled={history.length === 0}>
-            Undo
+          <button
+            type="button"
+            className="btn"
+            onClick={handleUndo}
+            disabled={history.length === 0}
+          >
+            Undo (U)
           </button>
         </div>
       </div>
@@ -188,7 +232,7 @@ export function TwentyFortyEightGame() {
         <article className="game-detail">
           <strong>How to play</strong>
           <ul className="rule-list">
-            <li>Use arrow keys or swipe to slide all tiles in one direction.</li>
+            <li>Use arrow keys, WASD, or swipe to slide all tiles in one direction.</li>
             <li>When two tiles with the same number collide, they merge into one.</li>
             <li>A new tile (2 or 4) appears after each move.</li>
             <li>Reach the 2048 tile to win, then keep going for a higher score.</li>
@@ -200,7 +244,7 @@ export function TwentyFortyEightGame() {
           <ul className="rule-list">
             <li>Keep your highest tile in a corner and build around it.</li>
             <li>Avoid pushing tiles into the center where they get trapped.</li>
-            <li>Use undo to recover from a bad move — up to 20 moves of history are saved.</li>
+            <li>Press U or Ctrl+Z to undo — up to 20 moves of history are saved.</li>
             <li>Press R to start a new game at any time.</li>
           </ul>
         </article>

@@ -27,7 +27,6 @@ export function createInitialBoard(): Board {
 }
 
 export function slideRow(row: number[]): { row: number[]; score: number } {
-  // Remove zeros
   const filtered = row.filter((v) => v !== 0)
   const result: number[] = []
   let score = 0
@@ -69,7 +68,6 @@ export function move(
   board: Board,
   direction: Direction,
 ): { board: Board; score: number; changed: boolean } {
-  // Rotate so we always slide left
   let rotated: Board
   if (direction === 'left') rotated = board.map((r) => [...r])
   else if (direction === 'right') rotated = rotate180(board)
@@ -83,7 +81,6 @@ export function move(
     return newRow
   })
 
-  // Rotate back
   let result: Board
   if (direction === 'left') result = slid
   else if (direction === 'right') result = rotate180(slid)
@@ -114,4 +111,8 @@ export function getBestTile(board: Board): number {
     }
   }
   return best
+}
+
+export function hasWon(board: Board): boolean {
+  return getBestTile(board) >= 2048
 }

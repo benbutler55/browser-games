@@ -1943,7 +1943,8 @@ img {
   justify-items: center;
 }
 
-.twenty48-score-row {
+.twenty48-score-row,
+.snake-score-row {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;
@@ -1961,6 +1962,7 @@ img {
   background: var(--surface-muted);
   width: 100%;
   max-width: 420px;
+  touch-action: none;
 }
 
 .twenty48-cell {
@@ -2027,6 +2029,78 @@ img {
   border-radius: var(--radius-lg);
   background: rgba(255, 251, 244, 0.78);
   aspect-ratio: 1;
+  width: 100%;
+  max-width: 480px;
+  touch-action: none;
+}
+
+.snake-dpad {
+  display: grid;
+  grid-template-columns: repeat(3, 56px);
+  gap: 6px;
+  justify-content: center;
+}
+
+.tetris-touch-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  max-width: 380px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-strong);
+  color: var(--text);
+  font-weight: 600;
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--accent);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.status-banner {
+  margin: 0;
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(31, 122, 106, 0.28);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 700;
+  text-align: center;
+}
+
+.stat-label {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-soft);
+}
+
+.stat-value {
+  display: block;
+  font-family: var(--serif);
+  font-size: 1.55rem;
+  font-weight: 700;
+  color: var(--heading);
+  line-height: 1.2;
 }
 
 .snake-cell {
@@ -2088,7 +2162,7 @@ img {
 .piece-z { background: #f44336; }
 .piece-j { background: #2196f3; }
 .piece-l { background: #ff9800; }
-.piece-ghost { background: rgba(31, 122, 106, 0.2); border: 1px dashed rgba(31, 122, 106, 0.3); }
+.piece-ghost { background: rgba(61, 185, 164, 0.24); border: 1px dashed rgba(61, 185, 164, 0.65); }
 
 .sudoku-layout {
   display: grid;
