@@ -408,7 +408,7 @@ export function SolitaireGame() {
                                 ? 'solitaire-slot waste-slot waste-fanned-card selected-slot'
                                 : 'solitaire-slot waste-slot waste-fanned-card'
                             }
-                            style={{ left: `${idx * 1.25}rem`, zIndex: idx + 1 }}
+                            style={{ left: `calc(${idx} * min(1.75rem, 18%))`, zIndex: idx + 1 }}
                             onClick={isTop ? handleWasteClick : undefined}
                             onDoubleClick={
                               isTop ? () => tryQuickSendToFoundation({ type: 'waste' }) : undefined

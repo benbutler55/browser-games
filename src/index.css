@@ -905,6 +905,7 @@ img {
 }
 
 .solitaire-board {
+  --solitaire-gap: 14px;
   display: grid;
   gap: 20px;
   min-width: 0;
@@ -915,26 +916,22 @@ img {
 .solitaire-foundations,
 .solitaire-tableau {
   display: grid;
-  gap: 14px;
+  gap: var(--solitaire-gap);
 }
 
 .solitaire-top-row {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   align-items: start;
 }
 
 .solitaire-deck-row {
-  grid-column: span 2;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.solitaire-foundations,
-.solitaire-tableau {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-column: span 3;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .solitaire-foundations {
   grid-column: span 4;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .solitaire-tableau {
@@ -957,6 +954,12 @@ img {
   background: rgba(255, 255, 255, 0.18);
 }
 
+.solitaire-slot > span {
+  display: grid;
+  width: 100%;
+  height: 100%;
+}
+
 .tableau-slot,
 .waste-slot,
 .foundation-slot,
@@ -965,16 +968,21 @@ img {
 }
 
 .solitaire-waste-fan {
+  grid-column: span 2;
   position: relative;
-  min-height: 8.6rem;
+  min-height: 8.4rem;
   min-width: 0;
+}
+
+.solitaire-waste-fan > .waste-slot {
+  width: calc((100% - var(--solitaire-gap)) / 2);
 }
 
 .waste-fanned-card {
   position: absolute;
   top: 0;
-  width: 100%;
-  max-width: 6.8rem;
+  border: 0;
+  background: transparent;
 }
 
 .waste-fanned-card:disabled {
@@ -2666,9 +2674,6 @@ img {
   .solitaire-layout,
   .score-grid,
   .solitaire-meta-grid,
-  .solitaire-top-row,
-  .solitaire-deck-row,
-  .solitaire-foundations,
   .custom-board-controls,
   .pong-settings-grid,
   .pong-touch-controls,
@@ -2716,6 +2721,10 @@ img {
   .pong-arena {
     min-height: 260px;
   }
+
+  .solitaire-board {
+    --solitaire-gap: 8px;
+  }
 }
 
 @media (max-width: 640px) {
@@ -2758,6 +2767,25 @@ img {
   .solitaire-card-back,
   .solitaire-playing-card.face-down,
   .slot-label {
+    min-height: 7.2rem;
+  }
+
+  .solitaire-board {
+    --solitaire-gap: 6px;
+  }
+
+  .solitaire-top-row {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .solitaire-deck-row,
+  .solitaire-foundations {
+    grid-column: auto;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .solitaire-waste-fan {
     min-height: 7.2rem;
   }
 
