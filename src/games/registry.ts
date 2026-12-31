@@ -44,6 +44,9 @@ const WordleGame = lazy(() =>
 const GamebookGame = lazy(() =>
   import('./gamebook/GamebookGame').then((m) => ({ default: m.GamebookGame })),
 )
+const RoguelikeGame = lazy(() =>
+  import('./roguelike/RoguelikeGame').then((m) => ({ default: m.RoguelikeGame })),
+)
 
 export const games: GameDefinition[] = [
   {
@@ -305,6 +308,26 @@ export const games: GameDefinition[] = [
     initialMode: 'Standard mode with ribbon bookmark or Ironman mode, plus custom book JSON import.',
     expansionPath: 'Additional gamebooks in Sci-Fi, Noir, and Gothic Horror genres.',
     playable: GamebookGame,
+  },
+  {
+    slug: 'crypt-of-embers',
+    name: 'Crypt of Embers',
+    genre: 'RPG',
+    status: 'Playable',
+    icon: '⚔️',
+    estimatedTime: '10–20 min',
+    description:
+      'Turn-based grid roguelike with procedural 15x15 dungeons, fog-of-war line of sight, three playable classes, loot, shrines, permadeath, and a Floor 5 boss.',
+    tags: ['Roguelike', 'Procedural', 'Turn-based'],
+    highlights: [
+      'Five procedural dungeon floors with guaranteed connectivity, shrines, and The Ashen Warden boss.',
+      'Three distinct classes (Iron Knight, Ash Rogue, Ember Pyromancer) with signature abilities.',
+      'Fog-of-war raycast visibility, bump-to-attack melee, scrolls, potions, and Hall of Delvers.',
+    ],
+    controls: 'Arrow keys / WASD or tap adjacent tiles to move & attack; Q skill, E potion, F scroll, . wait, Enter stairs.',
+    initialMode: 'Single-run permadeath dungeon delve with persistent top-run leaderboard.',
+    expansionPath: 'Endless abyss mode, daily seeded dungeon runs, and status curses.',
+    playable: RoguelikeGame,
   },
 ]
 
