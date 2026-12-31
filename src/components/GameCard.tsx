@@ -6,14 +6,19 @@ type GameCardProps = {
 }
 
 export function GameCard({ game }: GameCardProps) {
-  const statusClassName = game.status.toLowerCase().replace(/\s+/g, '-')
-
   return (
     <Link to={`/games/${game.slug}`} className="game-card">
       <div className="game-card-header">
-        <div>
-          <div className={`status-chip ${statusClassName}`}>{game.status}</div>
-          <h3>{game.name}</h3>
+        <div className="game-card-title-group">
+          <span className="game-card-icon" aria-hidden="true">
+            {game.icon ?? '🎮'}
+          </span>
+          <div>
+            <h3>{game.name}</h3>
+            {game.estimatedTime && (
+              <span className="meta-note">{game.estimatedTime}</span>
+            )}
+          </div>
         </div>
         <span className="tag">{game.genre}</span>
       </div>
@@ -22,21 +27,15 @@ export function GameCard({ game }: GameCardProps) {
 
       <div className="tag-row">
         {game.tags.map((tag) => (
-          <span className="tag" key={tag}>
+          <span className="tag subtle-tag" key={tag}>
             {tag}
           </span>
         ))}
       </div>
 
-      <ul>
-        {game.highlights.map((highlight) => (
-          <li key={highlight}>{highlight}</li>
-        ))}
-      </ul>
-
       <div className="game-card-footer">
-        <span className="meta-note">{game.genre}</span>
-        <span className="ghost-button">{game.playable ? 'Play now' : 'Open game'}</span>
+        <span className="meta-note">{game.highlights[0]}</span>
+        <span className="ghost-button">{game.playable ? 'Play' : 'Open'}</span>
       </div>
     </Link>
   )
