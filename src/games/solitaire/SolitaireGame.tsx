@@ -1,16 +1,19 @@
-import { useEffect, useMemo, useState, type DragEvent } from 'react'
+import { useCallback, useMemo, useState, type DragEvent } from 'react'
+import { useGameTimer } from '../../lib/useGameTimer'
+import { useKeyboardShortcut } from '../../lib/useKeyboardShortcut'
 import { useLocalStorage } from '../../lib/useLocalStorage'
 import {
   autoMoveAvailableCardsToFoundations,
+  canAutoComplete,
   canSelectFoundation,
   createInitialGame,
   drawFromStock,
+  findFoundationTarget,
   formatCardLabel,
   formatRank,
   formatSuitGlyph,
-  hasLegalMove,
-  getFoundationSuit,
   getSelectedCards,
+  hasLegalMove,
   isRed,
   isValidTableauSelection,
   isWon,
@@ -19,57 +22,56 @@ import {
 } from './gameLogic'
 import type { GameState, Selection } from './gameLogic'
 
+const MAX_UNDO = 50
+
 export function SolitaireGame() {
   const [wins, setWins] = useLocalStorage<number>('solitaire-wins', 0)
   const [losses, setLosses] = useLocalStorage<number>('solitaire-losses', 0)
+  const [drawCount, setDrawCount] = useLocalStorage<1 | 3>('solitaire-draw-count', 3)
   const [gameState, setGameState] = useState<GameState>(() => createInitialGame())
+  const [history, setHistory] = useState<GameState[]>([])
   const [selection, setSelection] = useState<Selection | null>(null)
   const [dragSelection, setDragSelection] = useState<Selection | null>(null)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [moves, setMoves] = useState(0)
-  const [seconds, setSeconds] = useState(0)
   const [hasStarted, setHasStarted] = useState(false)
   const [lossRecorded, setLossRecorded] = useState(false)
 
   const won = useMemo(() => isWon(gameState), [gameState])
-  const lost = useMemo(() => !won && !hasLegalMove(gameState), [gameState, won])
+  const lost = useMemo(() => !won && !hasLegalMove(gameState, drawCount), [gameState, won, drawCount])
+  const autoCompletable = useMemo(() => canAutoComplete(gameState), [gameState])
   const selectedCards = selection ? getSelectedCards(gameState, selection) : []
-
-  useEffect(() => {
-    if (!hasStarted || won || lost) {
-      return
-    }
-
-    const timer = window.setInterval(() => {
-      setSeconds((currentSeconds) => currentSeconds + 1)
-    }, 1000)
-
-    return () => window.clearInterval(timer)
-  }, [hasStarted, lost, won])
+  const { seconds, reset: resetTimer } = useGameTimer(hasStarted && !won && !lost)
 
   const statusMessage = won
-      ? 'You solved the deck. Start a new deal to play again.'
+    ? 'You solved the deck. Start a new deal to play again.'
     : lost
-      ? 'No legal moves remain in this deal. Start a new game to try again.'
-    : dragSelection
-      ? 'Drag the selected card or run onto a valid tableau column or foundation.'
-    : selection
-      ? `Selected ${selectedCards.length > 1 ? `${selectedCards.length} cards` : formatCardLabel(selectedCards[0])}. Choose a valid tableau or foundation target.`
-      : gameState.stock.length === 0 && gameState.waste.length === 0
-        ? 'No stock cards remain. Work the tableau and foundations to finish the deal.'
-        : 'Click the stock to draw. Select or drag a waste card, foundation card, or tableau run onto a valid target.'
+      ? 'No legal moves remain in this deal. Undo or start a new deal.'
+      : dragSelection
+        ? 'Drag the selected card or run onto a valid tableau column or foundation.'
+        : selection
+          ? `Selected ${selectedCards.length > 1 ? `${selectedCards.length} cards` : formatCardLabel(selectedCards[0])}. Choose a valid tableau or foundation target.`
+          : autoCompletable
+            ? 'All cards are revealed! Click Auto-complete to finish the deal.'
+            : gameState.stock.length === 0 && gameState.waste.length === 0
+              ? 'No stock cards remain. Work the tableau and foundations to finish the deal.'
+              : 'Click stock to draw, click/drag cards to move, or double-click a card to send it to a foundation.'
 
   function commitState(nextState: GameState, moveCount = 1) {
     if (!won && isWon(nextState)) {
       setWins((currentWins) => currentWins + 1)
     }
 
-    // Record loss when no legal moves remain after this state change
-    if (!lossRecorded && !isWon(nextState) && !hasLegalMove(nextState)) {
+    if (!lossRecorded && !isWon(nextState) && !hasLegalMove(nextState, drawCount)) {
       setLosses((l) => l + 1)
       setLossRecorded(true)
     }
 
+    setHistory((prev) => {
+      const next = [...prev, gameState]
+      if (next.length > MAX_UNDO) next.shift()
+      return next
+    })
     setGameState(nextState)
     setSelection(null)
     setDragSelection(null)
@@ -78,18 +80,32 @@ export function SolitaireGame() {
     setHasStarted(true)
   }
 
-  function resetGame() {
-    // Count unfinished game as a loss
+  const handleUndo = useCallback(() => {
+    if (history.length === 0 || won) return
+    const previous = history[history.length - 1]
+    setGameState(previous)
+    setHistory((h) => h.slice(0, -1))
+    setSelection(null)
+    setDragSelection(null)
+    setDropTarget(null)
+    setMoves((m) => Math.max(0, m - 1))
+  }, [history, won])
+
+  useKeyboardShortcut('u', handleUndo)
+
+  function resetGame(nextDrawCount = drawCount) {
     if (hasStarted && !won && !lossRecorded) {
       setLosses((l) => l + 1)
     }
 
+    setDrawCount(nextDrawCount)
     setGameState(createInitialGame())
+    setHistory([])
     setSelection(null)
     setDragSelection(null)
     setDropTarget(null)
     setMoves(0)
-    setSeconds(0)
+    resetTimer()
     setHasStarted(false)
     setLossRecorded(false)
   }
@@ -100,41 +116,37 @@ export function SolitaireGame() {
   }
 
   function handleStockClick() {
-    if (won || lost) {
-      return
-    }
+    if (won || lost) return
 
-    const result = drawFromStock(gameState)
-
-    if (!result.moved) {
-      return
-    }
+    const result = drawFromStock(gameState, drawCount)
+    if (!result.moved) return
 
     commitState(result.state)
   }
 
   function handleAutoFoundation() {
-    if (won || lost) {
-      return
-    }
+    if (won || lost) return
 
     const result = autoMoveAvailableCardsToFoundations(gameState)
-
-    if (result.movedCount === 0) {
-      return
-    }
+    if (result.movedCount === 0) return
 
     commitState(result.state, result.movedCount)
   }
 
-  function handleWasteClick() {
-    if (won || lost) {
-      return
-    }
+  function tryQuickSendToFoundation(nextSelection: Selection): boolean {
+    if (won || lost) return false
+    const cards = getSelectedCards(gameState, nextSelection)
+    if (cards.length !== 1) return false
+    const targetIdx = findFoundationTarget(gameState, cards[0])
+    if (targetIdx === -1) return false
+    const nextState = moveToFoundation(gameState, nextSelection, targetIdx)
+    if (!nextState) return false
+    commitState(nextState)
+    return true
+  }
 
-    if (gameState.waste.length === 0) {
-      return
-    }
+  function handleWasteClick() {
+    if (won || lost || gameState.waste.length === 0) return
 
     if (selection?.type === 'waste') {
       setSelection(null)
@@ -162,18 +174,11 @@ export function SolitaireGame() {
   }
 
   function handleFoundationDrop(foundationIndex: number) {
-    if (won || lost) {
-      return
-    }
-
+    if (won || lost) return
     const activeSelection = dragSelection ?? selection
-
-    if (!activeSelection) {
-      return
-    }
+    if (!activeSelection) return
 
     const nextState = moveToFoundation(gameState, activeSelection, foundationIndex)
-
     if (nextState) {
       commitState(nextState)
       return
@@ -184,18 +189,11 @@ export function SolitaireGame() {
   }
 
   function handleTableauDrop(targetPileIndex: number) {
-    if (won || lost) {
-      return
-    }
-
+    if (won || lost) return
     const activeSelection = dragSelection ?? selection
-
-    if (!activeSelection) {
-      return
-    }
+    if (!activeSelection) return
 
     const nextState = moveToTableau(gameState, activeSelection, targetPileIndex)
-
     if (nextState) {
       commitState(nextState)
       return
@@ -206,41 +204,27 @@ export function SolitaireGame() {
   }
 
   function handleFoundationClick(pileIndex: number) {
-    if (won || lost) {
-      return
-    }
+    if (won || lost) return
 
     if (selection) {
       const nextState = moveToFoundation(gameState, selection, pileIndex)
-
       if (nextState) {
         commitState(nextState)
         return
       }
-    }
-
-    if (!canSelectFoundation(gameState, pileIndex)) {
-      return
-    }
-
-    if (selection?.type === 'foundation' && selection.pileIndex === pileIndex) {
       setSelection(null)
       return
     }
 
+    if (!canSelectFoundation(gameState, pileIndex)) return
     setSelection({ type: 'foundation', pileIndex })
   }
 
   function handleTableauCardClick(pileIndex: number, cardIndex: number) {
-    if (won || lost) {
-      return
-    }
+    if (won || lost) return
 
     const card = gameState.tableau[pileIndex][cardIndex]
-
-    if (!card.faceUp) {
-      return
-    }
+    if (!card.faceUp) return
 
     if (selection) {
       if (
@@ -253,11 +237,14 @@ export function SolitaireGame() {
       }
 
       const nextState = moveToTableau(gameState, selection, pileIndex)
-
       if (nextState) {
         commitState(nextState)
         return
       }
+
+      // Invalid target clears active selection instead of silently stealing it
+      setSelection(null)
+      return
     }
 
     const nextSelection: Selection = {
@@ -274,18 +261,12 @@ export function SolitaireGame() {
   }
 
   function handleEmptyTableauClick(pileIndex: number) {
-    if (won || lost) {
-      return
-    }
-
-    if (!selection) {
-      return
-    }
-
+    if (won || lost || !selection) return
     const nextState = moveToTableau(gameState, selection, pileIndex)
-
     if (nextState) {
       commitState(nextState)
+    } else {
+      setSelection(null)
     }
   }
 
@@ -297,30 +278,61 @@ export function SolitaireGame() {
     )
   }
 
+  const visibleWaste = drawCount === 3 ? gameState.waste.slice(-3) : gameState.waste.slice(-1)
+
   return (
     <article className="game-preview-card playable-card solitaire-game">
       <div className="play-header">
         <div>
           <span className="eyebrow">Playable now</span>
-          <h2>Klondike draw-three is live with click and drag play.</h2>
+          <h2>Klondike Draw-{drawCount === 3 ? 'Three' : 'One'} Solitaire.</h2>
           <p>
-            Solitaire now includes stock, waste, foundations, tableau rules,
-            automatic card reveals, three-card stock draws, recycling the stock,
-            and a clean mobile-safe click-and-drag interaction model.
+            Click, double-click, or drag cards across piles with multi-step undo and auto-complete.
           </p>
         </div>
+
+        <div className="mode-switch" role="tablist" aria-label="Draw mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={drawCount === 1}
+            className={drawCount === 1 ? 'segment-button active' : 'segment-button'}
+            onClick={() => drawCount !== 1 && resetGame(1)}
+          >
+            Draw 1
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={drawCount === 3}
+            className={drawCount === 3 ? 'segment-button active' : 'segment-button'}
+            onClick={() => drawCount !== 3 && resetGame(3)}
+          >
+            Draw 3
+          </button>
+        </div>
+
         <div className="action-row solitaire-actions">
           <button className="primary-button" onClick={handleStockClick} type="button">
-            {gameState.stock.length > 0 ? 'Draw three' : 'Recycle waste'}
+            {gameState.stock.length > 0 ? `Draw ${drawCount === 3 ? 'three' : 'one'}` : 'Recycle waste'}
           </button>
-          <button className="ghost-button" onClick={handleAutoFoundation} type="button">
-            Auto to foundations
+          <button
+            className={autoCompletable ? 'primary-button' : 'ghost-button'}
+            onClick={handleAutoFoundation}
+            type="button"
+          >
+            {autoCompletable ? 'Auto-complete' : 'Auto to foundations'}
           </button>
-          <button className="ghost-button" onClick={resetGame} type="button">
+          <button
+            className="ghost-button"
+            onClick={handleUndo}
+            disabled={history.length === 0 || won}
+            type="button"
+          >
+            Undo (U)
+          </button>
+          <button className="ghost-button" onClick={() => resetGame()} type="button">
             New deal
-          </button>
-          <button className="ghost-button" onClick={() => setSelection(null)} type="button">
-            Clear selection
           </button>
           <button className="ghost-button" onClick={resetStats} type="button">
             Reset stats
@@ -356,7 +368,7 @@ export function SolitaireGame() {
           <div className="status-panel" aria-live="polite">
             <strong>{statusMessage}</strong>
             <span>
-              Move Aces up to the foundations, build tableau piles down by alternating colors, and only Kings can start empty tableau columns.
+              Any Ace can start any empty foundation. Build tableau columns down by alternating colors.
             </span>
           </div>
 
@@ -372,27 +384,50 @@ export function SolitaireGame() {
                     )}
                   </button>
 
-                  <button
-                    className={selection?.type === 'waste' ? 'solitaire-slot waste-slot selected-slot' : 'solitaire-slot waste-slot'}
-                    onClick={handleWasteClick}
-                    type="button"
-                  >
-                    {gameState.waste.length > 0 ? (
-                      <span
-                        draggable={!lost && !won}
-                        onDragEnd={handleDragEnd}
-                        onDragStart={(event) => handleDragStart(event, { type: 'waste' })}
+                  <div className="solitaire-waste-fan">
+                    {visibleWaste.length === 0 ? (
+                      <button
+                        className="solitaire-slot waste-slot"
+                        onClick={handleWasteClick}
+                        type="button"
                       >
-                        <CardView
-                          card={gameState.waste[gameState.waste.length - 1]}
-                          selected={selection?.type === 'waste'}
-                          dragged={dragSelection?.type === 'waste'}
-                        />
-                      </span>
+                        <span className="slot-label">Waste</span>
+                      </button>
                     ) : (
-                      <span className="slot-label">Waste</span>
+                      visibleWaste.map((card, idx) => {
+                        const isTop = idx === visibleWaste.length - 1
+                        return (
+                          <button
+                            key={card.id}
+                            className={
+                              isTop && selection?.type === 'waste'
+                                ? 'solitaire-slot waste-slot waste-fanned-card selected-slot'
+                                : 'solitaire-slot waste-slot waste-fanned-card'
+                            }
+                            style={{ left: `${idx * 1.25}rem`, zIndex: idx + 1 }}
+                            onClick={isTop ? handleWasteClick : undefined}
+                            onDoubleClick={
+                              isTop ? () => tryQuickSendToFoundation({ type: 'waste' }) : undefined
+                            }
+                            type="button"
+                            disabled={!isTop}
+                          >
+                            <span
+                              draggable={isTop && !lost && !won}
+                              onDragEnd={handleDragEnd}
+                              onDragStart={(event) => handleDragStart(event, { type: 'waste' })}
+                            >
+                              <CardView
+                                card={card}
+                                selected={isTop && selection?.type === 'waste'}
+                                dragged={isTop && dragSelection?.type === 'waste'}
+                              />
+                            </span>
+                          </button>
+                        )
+                      })
                     )}
-                  </button>
+                  </div>
                 </div>
 
                 <div className="solitaire-foundations">
@@ -405,14 +440,16 @@ export function SolitaireGame() {
                       <button
                         key={pileIndex}
                         className={
-                          dropTarget === `foundation-${pileIndex}`
+                          dropTarget === `foundation-${pileIndex}` || isSelected
                             ? 'solitaire-slot foundation-slot selected-slot'
-                            : isSelected
-                              ? 'solitaire-slot foundation-slot selected-slot'
-                              : 'solitaire-slot foundation-slot'
+                            : 'solitaire-slot foundation-slot'
                         }
                         onDragEnter={() => setDropTarget(`foundation-${pileIndex}`)}
-                        onDragLeave={() => setDropTarget((currentTarget) => currentTarget === `foundation-${pileIndex}` ? null : currentTarget)}
+                        onDragLeave={() =>
+                          setDropTarget((currentTarget) =>
+                            currentTarget === `foundation-${pileIndex}` ? null : currentTarget,
+                          )
+                        }
                         onDragOver={(event) => {
                           event.preventDefault()
                           setDropTarget(`foundation-${pileIndex}`)
@@ -442,9 +479,7 @@ export function SolitaireGame() {
                             />
                           </span>
                         ) : (
-                          <span className="slot-label foundation-label">
-                            {formatSuitGlyph(getFoundationSuit(pileIndex))}
-                          </span>
+                          <span className="slot-label foundation-label">A</span>
                         )}
                       </button>
                     )
@@ -453,70 +488,109 @@ export function SolitaireGame() {
               </div>
 
               <div className="solitaire-tableau">
-                {gameState.tableau.map((pile, pileIndex) => (
-                  <div
-                    className={dropTarget === `tableau-${pileIndex}` ? 'tableau-pile drop-target' : 'tableau-pile'}
-                    key={pileIndex}
-                    onDragEnter={() => setDropTarget(`tableau-${pileIndex}`)}
-                    onDragLeave={() => setDropTarget((currentTarget) => currentTarget === `tableau-${pileIndex}` ? null : currentTarget)}
-                    onDragOver={(event) => {
-                      event.preventDefault()
-                      setDropTarget(`tableau-${pileIndex}`)
-                    }}
-                    onDrop={(event) => {
-                      event.preventDefault()
-                      handleTableauDrop(pileIndex)
-                    }}
-                  >
-                    {pile.length === 0 ? (
-                      <button
-                        className={dropTarget === `tableau-${pileIndex}` ? 'solitaire-slot tableau-slot empty-tableau selected-slot' : 'solitaire-slot tableau-slot empty-tableau'}
-                        onClick={() => handleEmptyTableauClick(pileIndex)}
-                        type="button"
-                      >
-                        <span className="slot-label">King</span>
-                      </button>
-                    ) : null}
+                {gameState.tableau.map((pile, pileIndex) => {
+                  // Compute cumulative vertical offsets so face-down -> face-up transitions have no gap
+                  const offsets: number[] = []
+                  let currentOffset = 0
+                  for (let i = 0; i < pile.length; i += 1) {
+                    offsets.push(currentOffset)
+                    currentOffset += pile[i].faceUp ? 1.7 : 0.65
+                  }
 
-                    {pile.map((card, cardIndex) => (
-                      <button
-                        key={card.id}
-                        className={
-                          isCardSelected(pileIndex, cardIndex)
-                            ? 'tableau-card selected-card'
-                            : 'tableau-card'
-                        }
-                        onClick={() => handleTableauCardClick(pileIndex, cardIndex)}
-                        style={{ top: `${cardIndex * (card.faceUp ? 1.7 : 0.75)}rem` }}
-                        type="button"
-                        draggable={
-                          !lost &&
-                          !won &&
-                          card.faceUp &&
-                          isValidTableauSelection(gameState, { type: 'tableau', pileIndex, cardIndex })
-                        }
-                        onDragEnd={handleDragEnd}
-                        onDragStart={(event) =>
-                          handleDragStart(event, {
-                            type: 'tableau',
-                            pileIndex,
-                            cardIndex,
-                          })
-                        }
-                      >
-                        <CardView
-                          card={card}
-                          selected={isCardSelected(pileIndex, cardIndex)}
-                          dragged={
-                            dragSelection?.type === 'tableau' &&
-                            dragSelection.pileIndex === pileIndex &&
-                            cardIndex >= dragSelection.cardIndex
+                  return (
+                    <div
+                      className={
+                        dropTarget === `tableau-${pileIndex}`
+                          ? 'tableau-pile drop-target'
+                          : 'tableau-pile'
+                      }
+                      key={pileIndex}
+                      onDragEnter={() => setDropTarget(`tableau-${pileIndex}`)}
+                      onDragLeave={() =>
+                        setDropTarget((currentTarget) =>
+                          currentTarget === `tableau-${pileIndex}` ? null : currentTarget,
+                        )
+                      }
+                      onDragOver={(event) => {
+                        event.preventDefault()
+                        setDropTarget(`tableau-${pileIndex}`)
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault()
+                        handleTableauDrop(pileIndex)
+                      }}
+                    >
+                      {pile.length === 0 ? (
+                        <button
+                          className={
+                            dropTarget === `tableau-${pileIndex}`
+                              ? 'solitaire-slot tableau-slot empty-tableau selected-slot'
+                              : 'solitaire-slot tableau-slot empty-tableau'
                           }
-                        />
-                      </button>
-                    ))}
-                  </div>
-                ))}
+                          onClick={() => handleEmptyTableauClick(pileIndex)}
+                          type="button"
+                        >
+                          <span className="slot-label">King</span>
+                        </button>
+                      ) : null}
+
+                      {pile.map((card, cardIndex) => {
+                        const isTop = cardIndex === pile.length - 1
+                        return (
+                          <button
+                            key={card.id}
+                            className={
+                              isCardSelected(pileIndex, cardIndex)
+                                ? 'tableau-card selected-card'
+                                : 'tableau-card'
+                            }
+                            onClick={() => handleTableauCardClick(pileIndex, cardIndex)}
+                            onDoubleClick={
+                              isTop && card.faceUp
+                                ? () =>
+                                    tryQuickSendToFoundation({
+                                      type: 'tableau',
+                                      pileIndex,
+                                      cardIndex,
+                                    })
+                                : undefined
+                            }
+                            style={{ top: `${offsets[cardIndex]}rem` }}
+                            type="button"
+                            draggable={
+                              !lost &&
+                              !won &&
+                              card.faceUp &&
+                              isValidTableauSelection(gameState, {
+                                type: 'tableau',
+                                pileIndex,
+                                cardIndex,
+                              })
+                            }
+                            onDragEnd={handleDragEnd}
+                            onDragStart={(event) =>
+                              handleDragStart(event, {
+                                type: 'tableau',
+                                pileIndex,
+                                cardIndex,
+                              })
+                            }
+                          >
+                            <CardView
+                              card={card}
+                              selected={isCardSelected(pileIndex, cardIndex)}
+                              dragged={
+                                dragSelection?.type === 'tableau' &&
+                                dragSelection.pileIndex === pileIndex &&
+                                cardIndex >= dragSelection.cardIndex
+                              }
+                            />
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )
+                })}
               </div>
             </div>
           </div>
@@ -526,20 +600,19 @@ export function SolitaireGame() {
           <article className="game-detail">
             <strong>Current ruleset</strong>
             <ul className="rule-list">
-              <li>Draw up to three cards at a time from the stock into the waste.</li>
-              <li>Move cards to the foundations in ascending order by suit.</li>
-              <li>Move tableau runs in descending order with alternating colors.</li>
-              <li>You can move cards by click-to-move or by dragging them onto a valid pile.</li>
+              <li>Switch between Draw 1 and Draw 3 at any time (starts a fresh deal).</li>
+              <li>Any Ace can start any empty foundation; climb Ace to King by suit.</li>
+              <li>Double-click any exposed card to send it straight to a valid foundation.</li>
+              <li>Press U or click Undo to step back up to {MAX_UNDO} moves.</li>
             </ul>
           </article>
 
           <article className="game-detail">
             <strong>Play tips</strong>
             <ul className="rule-list">
-              <li>Turn over hidden tableau cards early; fresh information is usually worth more than a neat stack.</li>
-              <li>Use auto-foundation once a suit is clearly safe to climb and you need to clear space quickly.</li>
-              <li>Leave room for Kings, because empty tableau columns are your main source of mobility.</li>
-              <li>Dragging whole tableau runs is often faster when you are reorganizing multiple columns.</li>
+              <li>Turn over hidden tableau cards early; fresh information opens new lines.</li>
+              <li>Use Auto-complete once every tableau card is face-up and the stock is empty.</li>
+              <li>Leave empty tableau slots open for Kings that uncover hidden cards.</li>
             </ul>
           </article>
         </aside>
@@ -558,36 +631,27 @@ function CardView({ card, selected = false, dragged = false }: CardViewProps) {
   if (!card.faceUp) {
     return (
       <span
-        className={
-          dragged
-            ? selected
-              ? 'solitaire-playing-card face-down selected-face dragged-face'
-              : 'solitaire-playing-card face-down dragged-face'
-            : selected
-              ? 'solitaire-playing-card face-down selected-face'
-              : 'solitaire-playing-card face-down'
-        }
+        className={[
+          'solitaire-playing-card face-down',
+          selected ? 'selected-face' : '',
+          dragged ? 'dragged-face' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
       />
     )
   }
 
   const rank = formatRank(card.rank)
   const suitGlyph = formatSuitGlyph(card.suit)
-  const faceClassName = isRed(card)
-    ? selected
-      ? dragged
-        ? 'solitaire-playing-card red-card selected-face dragged-face'
-        : 'solitaire-playing-card red-card selected-face'
-      : dragged
-        ? 'solitaire-playing-card red-card dragged-face'
-        : 'solitaire-playing-card red-card'
-    : selected
-      ? dragged
-        ? 'solitaire-playing-card selected-face dragged-face'
-        : 'solitaire-playing-card selected-face'
-      : dragged
-        ? 'solitaire-playing-card dragged-face'
-        : 'solitaire-playing-card'
+  const faceClassName = [
+    'solitaire-playing-card',
+    isRed(card) ? 'red-card' : '',
+    selected ? 'selected-face' : '',
+    dragged ? 'dragged-face' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
 
   return (
     <span className={faceClassName} aria-label={formatCardLabel(card)}>
@@ -602,7 +666,10 @@ function CardView({ card, selected = false, dragged = false }: CardViewProps) {
       {card.rank <= 10 ? (
         <span className={`card-pips rank-${card.rank}`} aria-hidden="true">
           {getPipRows(card.rank).map((count, rowIndex) => (
-            <span className={count === 1 ? 'pip-row center' : 'pip-row'} key={`${card.id}-${rowIndex}`}>
+            <span
+              className={count === 1 ? 'pip-row center' : 'pip-row'}
+              key={`${card.id}-${rowIndex}`}
+            >
               {Array.from({ length: count }, (_, pipIndex) => (
                 <span className="pip" key={`${card.id}-${rowIndex}-${pipIndex}`}>
                   {suitGlyph}

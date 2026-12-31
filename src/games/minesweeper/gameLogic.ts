@@ -106,6 +106,40 @@ export function revealCells(
   return nextBoard
 }
 
+export function chordCells(
+  board: Cell[],
+  index: number,
+  rows: number,
+  columns: number,
+): { board: Cell[]; hitMine: boolean; changed: boolean } {
+  const chosenCell = board[index]
+  if (!chosenCell || !chosenCell.isRevealed || chosenCell.adjacentMines === 0) {
+    return { board, hitMine: false, changed: false }
+  }
+
+  const neighborIndices = getNeighborIndices(index, rows, columns)
+  const flaggedCount = neighborIndices.filter((n) => board[n].isFlagged).length
+  if (flaggedCount !== chosenCell.adjacentMines) {
+    return { board, hitMine: false, changed: false }
+  }
+
+  const hiddenNeighbors = neighborIndices.filter((n) => !board[n].isRevealed && !board[n].isFlagged)
+  if (hiddenNeighbors.length === 0) {
+    return { board, hitMine: false, changed: false }
+  }
+
+  if (hiddenNeighbors.some((n) => board[n].hasMine)) {
+    return { board: revealAllMines(board), hitMine: true, changed: true }
+  }
+
+  let nextBoard = board
+  for (const neighborIndex of hiddenNeighbors) {
+    nextBoard = revealCells(nextBoard, neighborIndex, rows, columns)
+  }
+
+  return { board: nextBoard, hitMine: false, changed: true }
+}
+
 export function toggleFlag(board: Cell[], index: number): Cell[] {
   const cell = board[index]
 
@@ -123,6 +157,12 @@ export function toggleFlag(board: Cell[], index: number): Cell[] {
 export function revealAllMines(board: Cell[]): Cell[] {
   return board.map((cell) =>
     cell.hasMine ? { ...cell, isRevealed: true } : cell,
+  )
+}
+
+export function flagRemainingMines(board: Cell[]): Cell[] {
+  return board.map((cell) =>
+    cell.hasMine && !cell.isFlagged ? { ...cell, isFlagged: true } : cell,
   )
 }
 

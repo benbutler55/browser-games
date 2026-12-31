@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
+import { useGameTimer } from '../../lib/useGameTimer'
 import { useLocalStorage } from '../../lib/useLocalStorage'
 import {
+  chordCells,
   createBoard,
   difficultyConfig,
+  flagRemainingMines,
   getFlagsPlaced,
-  getNeighborIndices,
   hasWon,
   revealAllMines,
   revealCells,
@@ -19,6 +21,7 @@ type InputTool = 'reveal' | 'flag'
 
 type BestTimes = Record<DifficultyKey, number | null>
 type CustomConfig = { rows: number; columns: number; mines: number }
+type DraftCustomConfig = { rows: string; columns: string; mines: string }
 type Stats = { wins: number; losses: number; currentStreak: number; bestStreak: number }
 
 const difficultyLabels: Record<DifficultyKey, string> = {
@@ -58,6 +61,11 @@ export function MinesweeperGame() {
     'minesweeper-custom-config',
     defaultCustomConfig,
   )
+  const [draftCustom, setDraftCustom] = useState<DraftCustomConfig>(() => ({
+    rows: String(customConfig.rows),
+    columns: String(customConfig.columns),
+    mines: String(customConfig.mines),
+  }))
   const [bestTimes, setBestTimes] = useLocalStorage<BestTimes>(
     'minesweeper-best-times',
     defaultBestTimes,
@@ -66,22 +74,10 @@ export function MinesweeperGame() {
   const config = getConfigForDifficulty(difficulty, customConfig)
   const [board, setBoard] = useState<Cell[]>(() => createBoard(config.rows, config.columns))
   const [phase, setPhase] = useState<Phase>('idle')
-  const [elapsedSeconds, setElapsedSeconds] = useState(0)
-
-  useEffect(() => {
-    if (phase !== 'playing') {
-      return
-    }
-
-    const timer = window.setInterval(() => {
-      setElapsedSeconds((seconds) => seconds + 1)
-    }, 1000)
-
-    return () => window.clearInterval(timer)
-  }, [phase])
+  const { seconds: elapsedSeconds, reset: resetTimer } = useGameTimer(phase === 'playing')
 
   const flagsPlaced = useMemo(() => getFlagsPlaced(board), [board])
-  const minesLeft = Math.max(config.mines - flagsPlaced, 0)
+  const minesLeft = config.mines - flagsPlaced
   const bestTime = bestTimes[difficulty]
 
   const statusMessage =
@@ -91,13 +87,15 @@ export function MinesweeperGame() {
         ? 'Mine triggered. Reset and try a new route.'
         : phase === 'idle'
           ? 'First reveal is always safe and opens a clean pocket.'
-          : 'Board is live. Click revealed numbers to chord when adjacent flags match.'
+          : minesLeft < 0
+            ? `Over-flagged by ${Math.abs(minesLeft)}. Check your markers.`
+            : 'Board is live. Click revealed numbers to chord when adjacent flags match.'
 
-  function resetBoard(nextDifficulty = difficulty) {
-    const nextConfig = getConfigForDifficulty(nextDifficulty, customConfig)
+  function resetBoard(nextDifficulty = difficulty, nextCustom = customConfig) {
+    const nextConfig = getConfigForDifficulty(nextDifficulty, nextCustom)
     setBoard(createBoard(nextConfig.rows, nextConfig.columns))
     setPhase('idle')
-    setElapsedSeconds(0)
+    resetTimer()
   }
 
   function updateBestTime(nextTime: number) {
@@ -162,12 +160,12 @@ export function MinesweeperGame() {
     }
 
     const revealedBoard = revealCells(workingBoard, index, config.rows, config.columns)
-    const nextPhase = hasWon(revealedBoard) ? 'won' : 'playing'
+    const didWin = hasWon(revealedBoard)
 
-    setBoard(revealedBoard)
-    setPhase(nextPhase)
+    setBoard(didWin ? flagRemainingMines(revealedBoard) : revealedBoard)
+    setPhase(didWin ? 'won' : 'playing')
 
-    if (nextPhase === 'won') {
+    if (didWin) {
       recordWin(elapsedSeconds)
     }
   }
@@ -177,46 +175,23 @@ export function MinesweeperGame() {
       return
     }
 
-    const chosenCell = board[index]
-
-    if (!chosenCell.isRevealed || chosenCell.adjacentMines === 0) {
+    const result = chordCells(board, index, config.rows, config.columns)
+    if (!result.changed) {
       return
     }
 
-    const neighborIndices = getNeighborIndices(index, config.rows, config.columns)
-    const flaggedNeighbors = neighborIndices.filter((neighborIndex) => board[neighborIndex].isFlagged)
-
-    if (flaggedNeighbors.length !== chosenCell.adjacentMines) {
-      return
-    }
-
-    const hiddenNeighbors = neighborIndices.filter((neighborIndex) => {
-      const neighbor = board[neighborIndex]
-      return !neighbor.isRevealed && !neighbor.isFlagged
-    })
-
-    if (hiddenNeighbors.length === 0) {
-      return
-    }
-
-    if (hiddenNeighbors.some((neighborIndex) => board[neighborIndex].hasMine)) {
-      setBoard(revealAllMines(board))
+    if (result.hitMine) {
+      setBoard(result.board)
       setPhase('lost')
       recordLoss()
       return
     }
 
-    let nextBoard = board
+    const didWin = hasWon(result.board)
+    setBoard(didWin ? flagRemainingMines(result.board) : result.board)
+    setPhase(didWin ? 'won' : 'playing')
 
-    for (const neighborIndex of hiddenNeighbors) {
-      nextBoard = revealCells(nextBoard, neighborIndex, config.rows, config.columns)
-    }
-
-    const nextPhase = hasWon(nextBoard) ? 'won' : 'playing'
-    setBoard(nextBoard)
-    setPhase(nextPhase)
-
-    if (nextPhase === 'won') {
+    if (didWin) {
       recordWin(elapsedSeconds)
     }
   }
@@ -249,32 +224,35 @@ export function MinesweeperGame() {
     }
 
     setDifficulty(nextDifficulty)
+    if (nextDifficulty === 'custom') {
+      setDraftCustom({
+        rows: String(customConfig.rows),
+        columns: String(customConfig.columns),
+        mines: String(customConfig.mines),
+      })
+    }
     resetBoard(nextDifficulty)
   }
 
-  function handleCustomConfigChange(
-    field: keyof CustomConfig,
-    value: string,
-  ) {
-    const nextValue = Number.parseInt(value, 10)
-
-    setCustomConfig((currentConfig) => {
-      const rawConfig = {
-        ...currentConfig,
-        [field]: Number.isNaN(nextValue) ? currentConfig[field] : nextValue,
-      }
-
-      return normalizeCustomConfig(rawConfig)
-    })
+  function handleDraftChange(field: keyof DraftCustomConfig, value: string) {
+    setDraftCustom((prev) => ({ ...prev, [field]: value }))
   }
 
   function handleApplyCustomBoard() {
-    const normalizedConfig = normalizeCustomConfig(customConfig)
+    const parsed: CustomConfig = {
+      rows: Number.parseInt(draftCustom.rows, 10) || customConfig.rows,
+      columns: Number.parseInt(draftCustom.columns, 10) || customConfig.columns,
+      mines: Number.parseInt(draftCustom.mines, 10) || customConfig.mines,
+    }
+    const normalizedConfig = normalizeCustomConfig(parsed)
     setCustomConfig(normalizedConfig)
+    setDraftCustom({
+      rows: String(normalizedConfig.rows),
+      columns: String(normalizedConfig.columns),
+      mines: String(normalizedConfig.mines),
+    })
     setDifficulty('custom')
-    setBoard(createBoard(normalizedConfig.rows, normalizedConfig.columns))
-    setPhase('idle')
-    setElapsedSeconds(0)
+    resetBoard('custom', normalizedConfig)
   }
 
   return (
@@ -284,8 +262,7 @@ export function MinesweeperGame() {
           <span className="eyebrow">Playable now</span>
           <h2>Grid logic, flood reveal, and first-click safety are live.</h2>
           <p>
-            Minesweeper now ships with three difficulty presets, timer tracking,
-            local best times, and both reveal and flag interactions.
+            Preset and custom boards, timer tracking, local best times, and reveal/flag/chord play.
           </p>
         </div>
         <div className="mode-switch difficulty-switch" role="tablist" aria-label="Difficulty">
@@ -305,23 +282,23 @@ export function MinesweeperGame() {
         {difficulty === 'custom' ? (
           <div className="custom-board-controls">
             <label className="custom-field">
-              <span>Rows</span>
+              <span>Rows (8–24)</span>
               <input
                 max={24}
                 min={8}
-                onChange={(event) => handleCustomConfigChange('rows', event.target.value)}
+                onChange={(event) => handleDraftChange('rows', event.target.value)}
                 type="number"
-                value={customConfig.rows}
+                value={draftCustom.rows}
               />
             </label>
             <label className="custom-field">
-              <span>Columns</span>
+              <span>Columns (8–30)</span>
               <input
                 max={30}
                 min={8}
-                onChange={(event) => handleCustomConfigChange('columns', event.target.value)}
+                onChange={(event) => handleDraftChange('columns', event.target.value)}
                 type="number"
-                value={customConfig.columns}
+                value={draftCustom.columns}
               />
             </label>
             <label className="custom-field">
@@ -329,9 +306,9 @@ export function MinesweeperGame() {
               <input
                 max={Math.max(customConfig.rows * customConfig.columns - 10, 10)}
                 min={1}
-                onChange={(event) => handleCustomConfigChange('mines', event.target.value)}
+                onChange={(event) => handleDraftChange('mines', event.target.value)}
                 type="number"
-                value={customConfig.mines}
+                value={draftCustom.mines}
               />
             </label>
             <button className="ghost-button" onClick={handleApplyCustomBoard} type="button">
@@ -346,7 +323,9 @@ export function MinesweeperGame() {
           <div className="score-grid mines-meta-grid">
             <article className="score-card">
               <span className="score-label">Mines left</span>
-              <strong>{minesLeft}</strong>
+              <strong style={minesLeft < 0 ? { color: 'var(--danger)' } : undefined}>
+                {minesLeft}
+              </strong>
             </article>
             <article className="score-card">
               <span className="score-label">Time</span>
@@ -401,24 +380,27 @@ export function MinesweeperGame() {
               role="grid"
               aria-label="Minesweeper board"
               style={{
-                gridTemplateColumns: `repeat(${config.columns}, minmax(0, 1fr))`,
+                gridTemplateColumns: `repeat(${config.columns}, minmax(26px, 1fr))`,
               }}
             >
               {board.map((cell, index) => {
-                const cellLabel = cell.isRevealed
-                  ? cell.hasMine
-                    ? 'Mine'
-                    : cell.adjacentMines > 0
-                      ? `${cell.adjacentMines} adjacent mines`
-                      : 'Empty'
+                const isWrongFlag = phase === 'lost' && cell.isFlagged && !cell.hasMine
+                const cellLabel = isWrongFlag
+                  ? 'Incorrect flag'
                   : cell.isFlagged
                     ? 'Flagged'
-                    : 'Hidden'
+                    : cell.isRevealed
+                      ? cell.hasMine
+                        ? 'Mine'
+                        : cell.adjacentMines > 0
+                          ? `${cell.adjacentMines} adjacent mines`
+                          : 'Empty'
+                      : 'Hidden'
 
                 return (
                   <button
                     key={index}
-                    className={getCellClassName(cell)}
+                    className={getCellClassName(cell, phase)}
                     onClick={() => handleCellAction(index)}
                     onContextMenu={(event) => {
                       event.preventDefault()
@@ -428,7 +410,7 @@ export function MinesweeperGame() {
                     role="gridcell"
                     aria-label={`Cell ${index + 1}, ${cellLabel}`}
                   >
-                    {getCellContent(cell)}
+                    {getCellContent(cell, phase)}
                   </button>
                 )
               })}
@@ -450,8 +432,8 @@ export function MinesweeperGame() {
             <strong>Stats and tips</strong>
             <ul className="rule-list">
               <li>Wins: {stats.wins}, losses: {stats.losses}, best streak: {stats.bestStreak}.</li>
-              <li>Flags are only markers for you, so keep the count honest as you reason through the board.</li>
-              <li>Open corners created by zero-value cells first; they reveal the most information quickly.</li>
+              <li>Over-flagging turns the counter negative so you spot misplaced flags immediately.</li>
+              <li>Remaining mines are auto-flagged when you clear the final safe cell.</li>
             </ul>
           </article>
         </aside>
@@ -460,9 +442,17 @@ export function MinesweeperGame() {
   )
 }
 
-function getCellClassName(cell: Cell) {
+function getCellClassName(cell: Cell, phase: Phase) {
+  if (phase === 'lost' && cell.isFlagged && !cell.hasMine) {
+    return 'mine-cell revealed mine'
+  }
+
+  if (cell.isFlagged) {
+    return 'mine-cell hidden flagged'
+  }
+
   if (!cell.isRevealed) {
-    return cell.isFlagged ? 'mine-cell hidden flagged' : 'mine-cell hidden'
+    return 'mine-cell hidden'
   }
 
   if (cell.hasMine) {
@@ -474,13 +464,21 @@ function getCellClassName(cell: Cell) {
     : 'mine-cell revealed'
 }
 
-function getCellContent(cell: Cell) {
+function getCellContent(cell: Cell, phase: Phase) {
+  if (phase === 'lost' && cell.isFlagged && !cell.hasMine) {
+    return '✕'
+  }
+
+  if (cell.isFlagged) {
+    return '🚩'
+  }
+
   if (!cell.isRevealed) {
-    return cell.isFlagged ? 'F' : ''
+    return ''
   }
 
   if (cell.hasMine) {
-    return 'X'
+    return '💣'
   }
 
   return cell.adjacentMines > 0 ? cell.adjacentMines : ''

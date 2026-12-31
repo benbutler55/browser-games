@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
+  chordCells,
   createBoard,
+  flagRemainingMines,
   seedBoard,
   revealCells,
   toggleFlag,
@@ -35,9 +37,7 @@ describe('seedBoard', () => {
   })
 
   it('does not place mines in the safe zone around the clicked cell', () => {
-    // Use a small board where safe zone is significant
-    // Use a bigger board where safe zone doesn't cover everything
-    const bigBoard = seedBoard(5, 5, 5, 12) // center of 5x5
+    const bigBoard = seedBoard(5, 5, 5, 12)
     const safeIndices = [12, ...getNeighborIndices(12, 5, 5)]
     for (const index of safeIndices) {
       expect(bigBoard[index].hasMine).toBe(false)
@@ -45,7 +45,6 @@ describe('seedBoard', () => {
   })
 
   it('computes adjacent mine counts correctly', () => {
-    // Seed with known configuration: we can verify counts are non-negative and consistent
     const board = seedBoard(9, 9, 10, 0)
     for (let i = 0; i < board.length; i++) {
       if (board[i].hasMine) {
@@ -63,7 +62,6 @@ describe('seedBoard', () => {
 describe('revealCells', () => {
   it('reveals the clicked cell', () => {
     const board = createBoard(3, 3)
-    // Manually place a mine so flood fill stops
     board[8].hasMine = true
     board[5].adjacentMines = 1
     board[7].adjacentMines = 1
@@ -73,25 +71,19 @@ describe('revealCells', () => {
   })
 
   it('flood fills empty cells with zero adjacent mines', () => {
-    // Create a 3x3 board with one mine in corner
     const board = createBoard(3, 3)
     board[8].hasMine = true
-    // Recompute adjacentMines for neighbors of index 8 (which are 4,5,7)
     board[4].adjacentMines = 1
     board[5].adjacentMines = 1
     board[7].adjacentMines = 1
 
     const revealed = revealCells(board, 0, 3, 3)
-    // Cells 0,1,2,3 should all be revealed (0 adjacent mines -> flood fill)
-    // Plus cells 4,5,6,7 get revealed since they're neighbors and eventually the numbered ones stop the fill
     expect(revealed[0].isRevealed).toBe(true)
     expect(revealed[1].isRevealed).toBe(true)
     expect(revealed[2].isRevealed).toBe(true)
     expect(revealed[3].isRevealed).toBe(true)
-    // Numbered cells adjacent to flood should also be revealed
     expect(revealed[4].isRevealed).toBe(true)
     expect(revealed[5].isRevealed).toBe(true)
-    // Mine should NOT be revealed
     expect(revealed[8].isRevealed).toBe(false)
   })
 
@@ -105,7 +97,48 @@ describe('revealCells', () => {
   })
 })
 
-describe('toggleFlag', () => {
+describe('chordCells', () => {
+  it('reveals unflagged neighbors when adjacent flags match number', () => {
+    const board = createBoard(3, 3)
+    board[0].hasMine = true
+    board[0].isFlagged = true
+    board[1].adjacentMines = 1
+    board[3].adjacentMines = 1
+    board[4].adjacentMines = 1
+    board[4].isRevealed = true
+
+    const result = chordCells(board, 4, 3, 3)
+    expect(result.changed).toBe(true)
+    expect(result.hitMine).toBe(false)
+    expect(result.board[1].isRevealed).toBe(true)
+    expect(result.board[8].isRevealed).toBe(true)
+  })
+
+  it('triggers mine when an adjacent flag is misplaced', () => {
+    const board = createBoard(3, 3)
+    board[0].hasMine = true
+    board[1].isFlagged = true // wrong flag
+    board[4].adjacentMines = 1
+    board[4].isRevealed = true
+
+    const result = chordCells(board, 4, 3, 3)
+    expect(result.changed).toBe(true)
+    expect(result.hitMine).toBe(true)
+    expect(result.board[0].isRevealed).toBe(true)
+  })
+
+  it('does nothing when flag count does not match adjacentMines', () => {
+    const board = createBoard(3, 3)
+    board[0].hasMine = true
+    board[4].adjacentMines = 1
+    board[4].isRevealed = true
+
+    const result = chordCells(board, 4, 3, 3)
+    expect(result.changed).toBe(false)
+  })
+})
+
+describe('toggleFlag & flagRemainingMines', () => {
   it('flags an unflagged cell', () => {
     const board = createBoard(3, 3)
     const result = toggleFlag(board, 0)
@@ -123,9 +156,18 @@ describe('toggleFlag', () => {
     const board = createBoard(3, 3)
     board[0].isRevealed = true
     const result = toggleFlag(board, 0)
-    // Should return the same board reference (no change)
     expect(result).toBe(board)
     expect(result[0].isFlagged).toBe(false)
+  })
+
+  it('auto-flags unflagged mines on win', () => {
+    const board = createBoard(3, 3)
+    board[0].hasMine = true
+    board[8].hasMine = true
+    const flagged = flagRemainingMines(board)
+    expect(flagged[0].isFlagged).toBe(true)
+    expect(flagged[8].isFlagged).toBe(true)
+    expect(flagged[1].isFlagged).toBe(false)
   })
 })
 
@@ -182,7 +224,6 @@ describe('getFlagsPlaced', () => {
 
 describe('getNeighborIndices', () => {
   it('returns 3 neighbors for a corner cell', () => {
-    // Top-left corner of a 3x3 grid
     const neighbors = getNeighborIndices(0, 3, 3)
     expect(neighbors).toHaveLength(3)
     expect(neighbors.sort()).toEqual([1, 3, 4])
@@ -195,7 +236,6 @@ describe('getNeighborIndices', () => {
   })
 
   it('returns 5 neighbors for an edge cell', () => {
-    // Top-middle of a 3x3 grid (index 1)
     const neighbors = getNeighborIndices(1, 3, 3)
     expect(neighbors).toHaveLength(5)
     expect(neighbors.sort()).toEqual([0, 2, 3, 4, 5])
@@ -208,7 +248,6 @@ describe('getNeighborIndices', () => {
   })
 
   it('handles rectangular boards', () => {
-    // 2 rows, 4 columns - top-left corner (index 0)
     const neighbors = getNeighborIndices(0, 2, 4)
     expect(neighbors).toHaveLength(3)
     expect(neighbors.sort()).toEqual([1, 4, 5])

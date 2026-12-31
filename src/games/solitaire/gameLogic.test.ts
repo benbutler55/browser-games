@@ -1,9 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import {
+  canAutoComplete,
   createInitialGame,
   drawFromStock,
+  findFoundationTarget,
   isWon,
   hasLegalMove,
+  moveToFoundation,
+  moveToTableau,
   formatRank,
   formatSuitGlyph,
   isRed,
@@ -38,7 +42,6 @@ describe('createInitialGame', () => {
 
   it('puts the remaining 24 cards in the stock', () => {
     const game = createInitialGame()
-    // 52 - (1+2+3+4+5+6+7) = 52 - 28 = 24
     expect(game.stock).toHaveLength(24)
   })
 
@@ -85,8 +88,15 @@ describe('drawFromStock', () => {
     expect(state.waste).toHaveLength(3)
   })
 
+  it('draws 1 card in draw-one mode', () => {
+    const game = createInitialGame()
+    const { moved, state } = drawFromStock(game, 1)
+    expect(moved).toBe(true)
+    expect(state.stock).toHaveLength(23)
+    expect(state.waste).toHaveLength(1)
+  })
+
   it('draws all remaining cards when fewer than 3 remain', () => {
-    // Create a state with exactly 2 cards in stock
     const state: GameState = {
       stock: [
         { id: 'hearts-1', suit: 'hearts', rank: 1, faceUp: false },
@@ -112,7 +122,6 @@ describe('drawFromStock', () => {
 
   it('recycles waste back to stock when stock is empty', () => {
     const game = createInitialGame()
-    // Drain the stock completely
     let state = game
     while (state.stock.length > 0) {
       state = drawFromStock(state).state
@@ -124,7 +133,6 @@ describe('drawFromStock', () => {
     expect(moved).toBe(true)
     expect(recycled.stock).toHaveLength(wasteCount)
     expect(recycled.waste).toHaveLength(0)
-    // Recycled stock cards should be face down
     for (const card of recycled.stock) {
       expect(card.faceUp).toBe(false)
     }
@@ -143,9 +151,75 @@ describe('drawFromStock', () => {
   })
 })
 
-describe('isWon', () => {
+describe('moveToFoundation & moveToTableau', () => {
+  it('allows any Ace to start any empty foundation slot', () => {
+    const state: GameState = {
+      stock: [],
+      waste: [{ id: 'spades-1', suit: 'spades', rank: 1, faceUp: true }],
+      foundations: [[], [], [], []],
+      tableau: Array.from({ length: 7 }, () => []),
+    }
+    const next = moveToFoundation(state, { type: 'waste' }, 0)
+    expect(next).not.toBeNull()
+    expect(next!.foundations[0][0].id).toBe('spades-1')
+    expect(findFoundationTarget(state, state.waste[0])).toBe(0)
+  })
+
+  it('moves descending alternating-color run to tableau and flips exposed card', () => {
+    const state: GameState = {
+      stock: [],
+      waste: [],
+      foundations: [[], [], [], []],
+      tableau: [
+        [
+          { id: 'clubs-9', suit: 'clubs', rank: 9, faceUp: false },
+          { id: 'hearts-6', suit: 'hearts', rank: 6, faceUp: true },
+          { id: 'spades-5', suit: 'spades', rank: 5, faceUp: true },
+        ],
+        [{ id: 'clubs-7', suit: 'clubs', rank: 7, faceUp: true }],
+        [],
+        [],
+        [],
+        [],
+        [],
+      ],
+    }
+    const next = moveToTableau(state, { type: 'tableau', pileIndex: 0, cardIndex: 1 }, 1)
+    expect(next).not.toBeNull()
+    expect(next!.tableau[0][0].faceUp).toBe(true)
+    expect(next!.tableau[1]).toHaveLength(3)
+  })
+
+  it('only allows Kings on empty tableau piles', () => {
+    const state: GameState = {
+      stock: [],
+      waste: [{ id: 'hearts-12', suit: 'hearts', rank: 12, faceUp: true }],
+      foundations: [[], [], [], []],
+      tableau: Array.from({ length: 7 }, () => []),
+    }
+    expect(moveToTableau(state, { type: 'waste' }, 0)).toBeNull()
+    const kingState: GameState = {
+      ...state,
+      waste: [{ id: 'hearts-13', suit: 'hearts', rank: 13, faceUp: true }],
+    }
+    expect(moveToTableau(kingState, { type: 'waste' }, 0)).not.toBeNull()
+  })
+})
+
+describe('isWon & canAutoComplete', () => {
   it('returns false for a new game', () => {
     expect(isWon(createInitialGame())).toBe(false)
+    expect(canAutoComplete(createInitialGame())).toBe(false)
+  })
+
+  it('detects auto-complete when stock/waste empty and all tableau face-up', () => {
+    const state: GameState = {
+      stock: [],
+      waste: [],
+      foundations: [[], [], [], []],
+      tableau: [[{ id: 'hearts-1', suit: 'hearts', rank: 1, faceUp: true }], [], [], [], [], [], []],
+    }
+    expect(canAutoComplete(state)).toBe(true)
   })
 
   it('returns true when all foundations have 13 cards', () => {
@@ -186,32 +260,23 @@ describe('isWon', () => {
 })
 
 describe('hasLegalMove', () => {
-  it('returns true when stock has cards', () => {
-    const game = createInitialGame()
-    expect(hasLegalMove(game)).toBe(true)
-  })
-
-  it('returns true when waste has cards', () => {
+  it('returns true when waste holds a playable Ace', () => {
     const state: GameState = {
       stock: [],
-      waste: [{ id: 'hearts-5', suit: 'hearts', rank: 5, faceUp: true }],
+      waste: [{ id: 'hearts-1', suit: 'hearts', rank: 1, faceUp: true }],
       foundations: Array.from({ length: 4 }, () => []),
       tableau: Array.from({ length: 7 }, () => []),
     }
     expect(hasLegalMove(state)).toBe(true)
   })
 
-  it('returns false when no moves exist', () => {
-    // Construct a state with no legal moves: empty stock/waste,
-    // tableau cards that can't move anywhere
+  it('detects stalemate even when unplayable cards remain in stock/waste', () => {
     const state: GameState = {
-      stock: [],
-      waste: [],
+      stock: [{ id: 'clubs-4', suit: 'clubs', rank: 4, faceUp: false }],
+      waste: [{ id: 'hearts-5', suit: 'hearts', rank: 5, faceUp: true }],
       foundations: Array.from({ length: 4 }, () => []),
       tableau: [
-        // A face-up 2 of hearts alone - can't go to foundation (not an ace), can't go to empty pile (not a king)
         [{ id: 'hearts-2', suit: 'hearts', rank: 2, faceUp: true }],
-        // A face-up 2 of spades alone - same situation
         [{ id: 'spades-2', suit: 'spades', rank: 2, faceUp: true }],
         [],
         [],
@@ -220,90 +285,55 @@ describe('hasLegalMove', () => {
         [],
       ],
     }
-    // The 2 of hearts can't go on the 2 of spades (same rank).
-    // Neither can go to foundation (not aces) or empty tableau (not kings).
+    expect(hasLegalMove(state, 3)).toBe(false)
+  })
+
+  it('returns false when no moves exist on empty stock/waste', () => {
+    const state: GameState = {
+      stock: [],
+      waste: [],
+      foundations: Array.from({ length: 4 }, () => []),
+      tableau: [
+        [{ id: 'hearts-2', suit: 'hearts', rank: 2, faceUp: true }],
+        [{ id: 'spades-2', suit: 'spades', rank: 2, faceUp: true }],
+        [],
+        [],
+        [],
+        [],
+        [],
+      ],
+    }
     expect(hasLegalMove(state)).toBe(false)
   })
 })
 
-describe('formatRank', () => {
-  it('returns A for rank 1', () => {
+describe('formatRank, formatSuitGlyph, isRed, getFoundationSuit', () => {
+  it('formats ranks accurately', () => {
     expect(formatRank(1)).toBe('A')
-  })
-
-  it('returns J for rank 11', () => {
     expect(formatRank(11)).toBe('J')
-  })
-
-  it('returns Q for rank 12', () => {
     expect(formatRank(12)).toBe('Q')
-  })
-
-  it('returns K for rank 13', () => {
     expect(formatRank(13)).toBe('K')
+    expect(formatRank(7)).toBe('7')
   })
 
-  it('returns the number as string for ranks 2-10', () => {
-    for (let rank = 2; rank <= 10; rank++) {
-      expect(formatRank(rank)).toBe(`${rank}`)
-    }
-  })
-})
-
-describe('formatSuitGlyph', () => {
-  it('returns club symbol', () => {
+  it('formats suit glyphs accurately', () => {
     expect(formatSuitGlyph('clubs')).toBe('♣')
-  })
-
-  it('returns diamond symbol', () => {
     expect(formatSuitGlyph('diamonds')).toBe('♦')
-  })
-
-  it('returns heart symbol', () => {
     expect(formatSuitGlyph('hearts')).toBe('♥')
-  })
-
-  it('returns spade symbol', () => {
     expect(formatSuitGlyph('spades')).toBe('♠')
   })
-})
 
-describe('isRed', () => {
-  it('returns true for diamonds', () => {
-    const card: Card = { id: 'diamonds-1', suit: 'diamonds', rank: 1, faceUp: true }
-    expect(isRed(card)).toBe(true)
+  it('identifies red suits', () => {
+    const d: Card = { id: 'diamonds-1', suit: 'diamonds', rank: 1, faceUp: true }
+    const s: Card = { id: 'spades-1', suit: 'spades', rank: 1, faceUp: true }
+    expect(isRed(d)).toBe(true)
+    expect(isRed(s)).toBe(false)
   })
 
-  it('returns true for hearts', () => {
-    const card: Card = { id: 'hearts-1', suit: 'hearts', rank: 1, faceUp: true }
-    expect(isRed(card)).toBe(true)
-  })
-
-  it('returns false for clubs', () => {
-    const card: Card = { id: 'clubs-1', suit: 'clubs', rank: 1, faceUp: true }
-    expect(isRed(card)).toBe(false)
-  })
-
-  it('returns false for spades', () => {
-    const card: Card = { id: 'spades-1', suit: 'spades', rank: 1, faceUp: true }
-    expect(isRed(card)).toBe(false)
-  })
-})
-
-describe('getFoundationSuit', () => {
-  it('returns clubs for index 0', () => {
+  it('returns foundation suit labels', () => {
     expect(getFoundationSuit(0)).toBe('clubs')
-  })
-
-  it('returns diamonds for index 1', () => {
     expect(getFoundationSuit(1)).toBe('diamonds')
-  })
-
-  it('returns hearts for index 2', () => {
     expect(getFoundationSuit(2)).toBe('hearts')
-  })
-
-  it('returns spades for index 3', () => {
     expect(getFoundationSuit(3)).toBe('spades')
   })
 })

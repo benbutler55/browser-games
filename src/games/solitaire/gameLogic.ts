@@ -93,17 +93,34 @@ export function drawFromStock(state: GameState, drawCount = 3) {
   }
 }
 
+export function findFoundationTarget(state: GameState, card: Card): number {
+  for (let i = 0; i < state.foundations.length; i += 1) {
+    const foundation = state.foundations[i]
+    if (foundation.length > 0 && canPlaceOnFoundation(card, foundation)) {
+      return i
+    }
+  }
+  for (let i = 0; i < state.foundations.length; i += 1) {
+    const foundation = state.foundations[i]
+    if (foundation.length === 0 && canPlaceOnFoundation(card, foundation)) {
+      return i
+    }
+  }
+  return -1
+}
+
 export function moveToFoundation(
   state: GameState,
   selection: Selection,
   foundationIndex: number,
 ) {
   const foundation = state.foundations[foundationIndex]
+  if (!foundation) return null
 
   if (selection.type === 'waste') {
     const card = state.waste[state.waste.length - 1]
 
-    if (!card || !canPlaceOnFoundation(card, foundation, foundationIndex)) {
+    if (!card || !canPlaceOnFoundation(card, foundation)) {
       return null
     }
 
@@ -122,7 +139,7 @@ export function moveToFoundation(
   const card = sourcePile[selection.cardIndex]
   const isTopCard = selection.cardIndex === sourcePile.length - 1
 
-  if (!card || !isTopCard || !canPlaceOnFoundation(card, foundation, foundationIndex)) {
+  if (!card || !isTopCard || !canPlaceOnFoundation(card, foundation)) {
     return null
   }
 
@@ -237,9 +254,40 @@ export function isWon(state: GameState) {
   return state.foundations.every((foundation) => foundation.length === 13)
 }
 
-export function hasLegalMove(state: GameState) {
+export function canAutoComplete(state: GameState): boolean {
+  if (isWon(state)) return false
+  if (state.stock.length > 0 || state.waste.length > 0) return false
+  return state.tableau.every((pile) => pile.every((card) => card.faceUp))
+}
+
+function canPlayWasteTop(state: GameState): boolean {
+  const wasteCard = state.waste[state.waste.length - 1]
+  if (!wasteCard) return false
+  if (findFoundationTarget(state, wasteCard) !== -1) return true
+  for (let target = 0; target < state.tableau.length; target += 1) {
+    if (moveToTableau(state, { type: 'waste' }, target)) return true
+  }
+  return false
+}
+
+export function hasLegalMove(state: GameState, drawCount = 3) {
+  // Check reachable stock/waste top cards across a full recycle cycle
   if (state.stock.length > 0 || state.waste.length > 0) {
-    return true
+    if (canPlayWasteTop(state)) return true
+
+    let probe = state
+    const maxSteps = state.stock.length + state.waste.length + 3
+    const seen = new Set<string>()
+    for (let step = 0; step < maxSteps; step += 1) {
+      const key = `${probe.stock.map((c) => c.id).join(',')}|${probe.waste.map((c) => c.id).join(',')}`
+      if (seen.has(key)) break
+      seen.add(key)
+
+      const drawn = drawFromStock(probe, drawCount)
+      if (!drawn.moved) break
+      probe = drawn.state
+      if (canPlayWasteTop(probe)) return true
+    }
   }
 
   for (let pileIndex = 0; pileIndex < state.tableau.length; pileIndex += 1) {
@@ -259,9 +307,7 @@ export function hasLegalMove(state: GameState) {
       const card = pile[cardIndex]
 
       if (cardIndex === pile.length - 1) {
-        const foundationIndex = getFoundationIndexForSuit(card.suit)
-
-        if (moveToFoundation(state, selection, foundationIndex)) {
+        if (findFoundationTarget(state, card) !== -1) {
           return true
         }
       }
@@ -305,14 +351,15 @@ export function autoMoveAvailableCardsToFoundations(state: GameState) {
     const wasteCard = nextState.waste[nextState.waste.length - 1]
 
     if (wasteCard) {
-      const foundationIndex = getFoundationIndexForSuit(wasteCard.suit)
-      const nextWasteState = moveToFoundation(nextState, { type: 'waste' }, foundationIndex)
-
-      if (nextWasteState) {
-        nextState = nextWasteState
-        movedCount += 1
-        movedThisPass = true
-        continue
+      const foundationIndex = findFoundationTarget(nextState, wasteCard)
+      if (foundationIndex !== -1) {
+        const nextWasteState = moveToFoundation(nextState, { type: 'waste' }, foundationIndex)
+        if (nextWasteState) {
+          nextState = nextWasteState
+          movedCount += 1
+          movedThisPass = true
+          continue
+        }
       }
     }
 
@@ -324,7 +371,9 @@ export function autoMoveAvailableCardsToFoundations(state: GameState) {
         continue
       }
 
-      const foundationIndex = getFoundationIndexForSuit(topCard.suit)
+      const foundationIndex = findFoundationTarget(nextState, topCard)
+      if (foundationIndex === -1) continue
+
       const nextTableauState = moveToFoundation(
         nextState,
         { type: 'tableau', pileIndex, cardIndex: pile.length - 1 },
@@ -351,22 +400,10 @@ export function formatCardLabel(card: Card) {
 }
 
 export function formatRank(rank: number) {
-  if (rank === 1) {
-    return 'A'
-  }
-
-  if (rank === 11) {
-    return 'J'
-  }
-
-  if (rank === 12) {
-    return 'Q'
-  }
-
-  if (rank === 13) {
-    return 'K'
-  }
-
+  if (rank === 1) return 'A'
+  if (rank === 11) return 'J'
+  if (rank === 12) return 'Q'
+  if (rank === 13) return 'K'
   return `${rank}`
 }
 
@@ -415,17 +452,13 @@ function shuffle<T>(items: T[]) {
   return copy
 }
 
-function canPlaceOnFoundation(card: Card, foundation: Card[], foundationIndex: number) {
+function canPlaceOnFoundation(card: Card, foundation: Card[]) {
   if (foundation.length === 0) {
-    return card.rank === 1 && card.suit === getFoundationSuit(foundationIndex)
+    return card.rank === 1
   }
 
   const topCard = foundation[foundation.length - 1]
   return topCard.suit === card.suit && topCard.rank === card.rank - 1
-}
-
-function getFoundationIndexForSuit(suit: Suit) {
-  return suits.indexOf(suit)
 }
 
 function canPlaceOnTableau(card: Card, tableauPile: Card[]) {

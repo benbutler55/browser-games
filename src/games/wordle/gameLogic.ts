@@ -26,9 +26,10 @@ export function evaluateGuess(guess: string, answer: string): LetterResult[] {
 }
 
 export function getWordForDate(words: string[], date: Date): string {
-  const epoch = new Date(2024, 0, 1)
+  const epochUtc = Date.UTC(2024, 0, 1)
+  const dateUtc = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
   const msPerDay = 86_400_000
-  const dayIndex = Math.floor((date.getTime() - epoch.getTime()) / msPerDay)
+  const dayIndex = Math.round((dateUtc - epochUtc) / msPerDay)
   return words[((dayIndex % words.length) + words.length) % words.length]
 }
 
@@ -38,4 +39,20 @@ export function getRandomWord(words: string[]): string {
 
 export function isValidWord(word: string, dictionary: Set<string>): boolean {
   return dictionary.has(word.toLowerCase())
+}
+
+export function formatShareGrid(
+  results: LetterResult[][],
+  won: boolean,
+  label: string,
+): string {
+  const score = won ? `${results.length}/6` : 'X/6'
+  const grid = results
+    .map((row) =>
+      row
+        .map((cell) => (cell === 'correct' ? '🟩' : cell === 'present' ? '🟨' : '⬛'))
+        .join(''),
+    )
+    .join('\n')
+  return `Wordle (${label}) ${score}\n\n${grid}`
 }
