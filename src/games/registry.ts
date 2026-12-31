@@ -41,6 +41,9 @@ const TetrisGame = lazy(() =>
 const WordleGame = lazy(() =>
   import('./wordle/WordleGame').then((m) => ({ default: m.WordleGame })),
 )
+const GamebookGame = lazy(() =>
+  import('./gamebook/GamebookGame').then((m) => ({ default: m.GamebookGame })),
+)
 
 export const games: GameDefinition[] = [
   {
@@ -282,6 +285,26 @@ export const games: GameDefinition[] = [
     initialMode: 'Two-player local play or vs computer with adjustable difficulty.',
     expansionPath: 'Larger board sizes, move tree, and SGF export.',
     playable: GoGame,
+  },
+  {
+    slug: 'spire-of-ironhollow',
+    name: 'The Spire of Ironhollow',
+    genre: 'RPG',
+    status: 'Playable',
+    icon: '📖',
+    estimatedTime: '20–40 min',
+    description:
+      'A Fighting Fantasy-style interactive gamebook RPG. Roll SKILL, STAMINA, and LUCK, battle monsters with 2d6 combat, solve riddles, chart a live dungeon map, and uncover four endings.',
+    tags: ['Gamebook', '2d6 Combat', 'Branching Story'],
+    highlights: [
+      '65 numbered passages across three acts with three distinct entry routes and four endings.',
+      'Authentic Fighting Fantasy 2d6 combat, Test Your Luck, Provisions, and 3 hero archetypes.',
+      'Live fog-of-war Chronicle Map, 3 save slots, ribbon bookmark, and persistent Codex.',
+    ],
+    controls: 'Click choices to turn pages, roll 2d6 in combat, manage items on the Adventure Sheet.',
+    initialMode: 'Standard mode with ribbon bookmark or Ironman mode, plus custom book JSON import.',
+    expansionPath: 'Additional gamebooks in Sci-Fi, Noir, and Gothic Horror genres.',
+    playable: GamebookGame,
   },
 ]
 
