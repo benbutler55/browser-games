@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   advanceSnapshot,
   AI_X,
@@ -62,19 +63,38 @@ const emptyInputState: InputState = {
   opponentDown: false,
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable
+  )
+}
+
 export function PongGame() {
   const [mode, setMode] = useLocalStorage<ControlMode>('pong-mode', 'computer')
   const [difficulty, setDifficulty] = useLocalStorage<PongDifficulty>('pong-difficulty', 'arcade')
   const [speed, setSpeed] = useLocalStorage<SpeedPreset>('pong-speed', 'standard')
   const [targetScore, setTargetScore] = useLocalStorage<number>('pong-target-score', 5)
+  const [matchRecord, setMatchRecord] = useLocalStorage<{ wins: number; losses: number }>(
+    'pong-match-record',
+    { wins: 0, losses: 0 },
+  )
   const [snapshot, setSnapshot] = useState<PongSnapshot>(() =>
-    createServeSnapshot(getMatchConfig('computer', difficulty, 'standard'), 'right'),
+    createServeSnapshot(getMatchConfig(mode, difficulty, speed), 'right'),
   )
   const [score, setScore] = useState<Score>(emptyScore)
   const [phase, setPhase] = useState<MatchPhase>('ready')
-  const [message, setMessage] = useState(
-    getReadyMessage('computer'),
-  )
+  const [message, setMessage] = useState(() => getReadyMessage(mode))
+
+  const { play } = useSound()
+  const playRef = useRef(play)
+  useEffect(() => {
+    playRef.current = play
+  }, [play])
 
   const frameRef = useRef<number | null>(null)
   const lastFrameRef = useRef<number | null>(null)
@@ -85,7 +105,7 @@ export function PongGame() {
   const difficultyRef = useRef(difficulty)
   const speedRef = useRef(speed)
   const targetScoreRef = useRef(targetScore)
-  const inputRef = useRef<InputState>(emptyInputState)
+  const inputRef = useRef<InputState>({ ...emptyInputState })
 
   useEffect(() => {
     snapshotRef.current = snapshot
@@ -111,60 +131,75 @@ export function PongGame() {
     targetScoreRef.current = targetScore
   }, [targetScore])
 
-  const handleScore = useCallback((scorer: PaddleSide) => {
-    const nextScore = {
-      player: scoreRef.current.player + Number(scorer === 'player'),
-      ai: scoreRef.current.ai + Number(scorer === 'ai'),
-    }
+  const handleScore = useCallback(
+    (scorer: PaddleSide) => {
+      const nextScore = {
+        player: scoreRef.current.player + Number(scorer === 'player'),
+        ai: scoreRef.current.ai + Number(scorer === 'ai'),
+      }
 
-    scoreRef.current = nextScore
-    setScore(nextScore)
+      scoreRef.current = nextScore
+      setScore(nextScore)
 
-    if (nextScore[scorer] >= targetScoreRef.current) {
-      setPhase('finished')
+      if (nextScore[scorer] >= targetScoreRef.current) {
+        setPhase('finished')
+        if (modeRef.current === 'computer') {
+          setMatchRecord((rec) => ({
+            wins: rec.wins + (scorer === 'player' ? 1 : 0),
+            losses: rec.losses + (scorer === 'ai' ? 1 : 0),
+          }))
+        }
+        playRef.current(
+          modeRef.current === 'computer' && scorer === 'ai' ? 'fail' : 'success',
+        )
+        setMessage(
+          scorer === 'player'
+            ? modeRef.current === 'computer'
+              ? 'You win the match. Start a new one or raise the difficulty.'
+              : 'Player 1 wins the match. Start a new round or change the settings.'
+            : modeRef.current === 'computer'
+              ? 'The AI takes the match. Reset and try a sharper return angle.'
+              : 'Player 2 wins the match. Start a new round or change the settings.',
+        )
+        return
+      }
+
+      playRef.current('pop')
+
+      const serveDirection = scorer === 'player' ? 'right' : 'left'
+      const nextSnapshot = createServeSnapshot(
+        getMatchConfig(modeRef.current, difficultyRef.current, speedRef.current),
+        serveDirection,
+      )
+
+      snapshotRef.current = nextSnapshot
+      setSnapshot(nextSnapshot)
+      setPhase('between-rounds')
       setMessage(
         scorer === 'player'
           ? modeRef.current === 'computer'
-            ? 'You win the match. Start a new one or raise the difficulty.'
-            : 'Player 1 wins the match. Start a new round or change the settings.'
+            ? 'You score. Next serve is heading back toward the AI.'
+            : 'Player 1 scores. Next serve heads toward Player 2.'
           : modeRef.current === 'computer'
-            ? 'The AI takes the match. Reset and try a sharper return angle.'
-            : 'Player 2 wins the match. Start a new round or change the settings.',
+            ? 'The AI scores. Get ready to defend the next serve.'
+            : 'Player 2 scores. Next serve heads toward Player 1.',
       )
-      return
-    }
 
-    const serveDirection = scorer === 'player' ? 'right' : 'left'
-    const nextSnapshot = createServeSnapshot(
-      getMatchConfig(modeRef.current, difficultyRef.current, speedRef.current),
-      serveDirection,
-    )
+      if (serveTimeoutRef.current !== null) {
+        window.clearTimeout(serveTimeoutRef.current)
+      }
 
-    snapshotRef.current = nextSnapshot
-    setSnapshot(nextSnapshot)
-    setPhase('between-rounds')
-    setMessage(
-      scorer === 'player'
-        ? modeRef.current === 'computer'
-          ? 'You score. Next serve is heading back toward the AI.'
-          : 'Player 1 scores. Next serve heads toward Player 2.'
-        : modeRef.current === 'computer'
-          ? 'The AI scores. Get ready to defend the next serve.'
-          : 'Player 2 scores. Next serve heads toward Player 1.',
-    )
-
-    if (serveTimeoutRef.current !== null) {
-      window.clearTimeout(serveTimeoutRef.current)
-    }
-
-    serveTimeoutRef.current = window.setTimeout(() => {
-      setMessage(getLiveMessage(modeRef.current))
-      setPhase('running')
-    }, 900)
-  }, [])
+      serveTimeoutRef.current = window.setTimeout(() => {
+        setMessage(getLiveMessage(modeRef.current))
+        setPhase('running')
+      }, 900)
+    },
+    [setMatchRecord],
+  )
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isEditableTarget(event.target)) return
       const key = event.key.toLowerCase()
 
       if (key === 'w') {
@@ -179,7 +214,6 @@ export function PongGame() {
 
       if (key === 'arrowup') {
         event.preventDefault()
-
         if (modeRef.current === 'local') {
           inputRef.current.opponentUp = true
         } else {
@@ -189,7 +223,6 @@ export function PongGame() {
 
       if (key === 'arrowdown') {
         event.preventDefault()
-
         if (modeRef.current === 'local') {
           inputRef.current.opponentDown = true
         } else {
@@ -218,37 +251,30 @@ export function PongGame() {
     const handleKeyUp = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase()
 
-      if (key === 'w') {
-        inputRef.current.playerUp = false
-      }
-
-      if (key === 's') {
-        inputRef.current.playerDown = false
-      }
-
+      if (key === 'w') inputRef.current.playerUp = false
+      if (key === 's') inputRef.current.playerDown = false
       if (key === 'arrowup') {
-        if (modeRef.current === 'local') {
-          inputRef.current.opponentUp = false
-        } else {
-          inputRef.current.playerUp = false
-        }
+        if (modeRef.current === 'local') inputRef.current.opponentUp = false
+        else inputRef.current.playerUp = false
       }
-
       if (key === 'arrowdown') {
-        if (modeRef.current === 'local') {
-          inputRef.current.opponentDown = false
-        } else {
-          inputRef.current.playerDown = false
-        }
+        if (modeRef.current === 'local') inputRef.current.opponentDown = false
+        else inputRef.current.playerDown = false
       }
+    }
+
+    const handleBlur = () => {
+      inputRef.current = { ...emptyInputState }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     window.addEventListener('keyup', handleKeyUp)
+    window.addEventListener('blur', handleBlur)
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
+      window.removeEventListener('blur', handleBlur)
     }
   }, [])
 
@@ -281,6 +307,10 @@ export function PongGame() {
         inputRef.current,
         mode,
       )
+
+      if (result.bounced) {
+        playRef.current('move')
+      }
 
       if (result.scorer) {
         handleScore(result.scorer)
@@ -331,39 +361,27 @@ export function PongGame() {
   }
 
   function handleDifficultyChange(nextDifficulty: PongDifficulty) {
-    if (nextDifficulty === difficulty) {
-      return
-    }
-
+    if (nextDifficulty === difficulty) return
     setDifficulty(nextDifficulty)
     resetMatch(nextDifficulty)
   }
 
   function handleModeChange(nextMode: ControlMode) {
-    if (nextMode === mode) {
-      return
-    }
-
+    if (nextMode === mode) return
     setMode(nextMode)
     modeRef.current = nextMode
     resetMatch(nextMode === 'local' ? 'arcade' : difficulty)
   }
 
   function handleSpeedChange(nextSpeed: SpeedPreset) {
-    if (nextSpeed === speed) {
-      return
-    }
-
+    if (nextSpeed === speed) return
     setSpeed(nextSpeed)
     speedRef.current = nextSpeed
     resetMatch()
   }
 
   function handleTargetScoreChange(nextTargetScore: number) {
-    if (nextTargetScore === targetScore) {
-      return
-    }
-
+    if (nextTargetScore === targetScore) return
     setTargetScore(nextTargetScore)
     targetScoreRef.current = nextTargetScore
     resetMatch()
@@ -374,14 +392,12 @@ export function PongGame() {
       resetMatch()
       return
     }
-
-    if (phase === 'paused') {
-      setMessage(getLiveMessage(mode))
-      setPhase('running')
+    if (phase === 'running') {
+      setMessage('Match paused. Press space or resume to continue.')
+      setPhase('paused')
       return
     }
-
-    if (phase === 'ready') {
+    if (phase === 'paused' || phase === 'ready') {
       setMessage(getLiveMessage(mode))
       setPhase('running')
     }
@@ -390,21 +406,22 @@ export function PongGame() {
   const primaryLabel =
     phase === 'finished'
       ? 'Start new match'
-      : phase === 'paused'
-        ? 'Resume'
-        : phase === 'ready'
-          ? 'Start match'
-          : 'Match live'
+      : phase === 'running'
+        ? 'Pause'
+        : phase === 'paused'
+          ? 'Resume'
+          : phase === 'ready'
+            ? 'Start match'
+            : 'Next serve...'
 
   return (
     <article className="game-preview-card playable-card pong-game">
       <div className="play-header">
         <div>
           <span className="eyebrow">Playable now</span>
-          <h2>Realtime motion, keyboard control, and AI pacing are live.</h2>
+          <h2>Realtime motion, swept collisions, and AI pacing.</h2>
           <p>
-            Pong now supports both AI matches and local two-player play with
-            adjustable pace, score targets, touch controls, and a responsive arena.
+            Play against three AI tiers or local two-player with adjustable pace, score targets, and touch controls.
           </p>
         </div>
         <div className="mode-switch" role="tablist" aria-label="Match mode">
@@ -482,8 +499,14 @@ export function PongGame() {
               <strong>{score.player}</strong>
             </article>
             <article className="score-card">
-              <span className="score-label">Target</span>
-              <strong>{targetScore}</strong>
+              <span className="score-label">
+                {mode === 'computer' ? 'Matches (W–L)' : 'Target'}
+              </span>
+              <strong>
+                {mode === 'computer'
+                  ? `${matchRecord.wins}–${matchRecord.losses}`
+                  : targetScore}
+              </strong>
             </article>
             <article className="score-card">
               <span className="score-label">{mode === 'computer' ? 'AI' : 'Player 2'}</span>
@@ -495,8 +518,8 @@ export function PongGame() {
             <strong>{message}</strong>
             <span>
               {mode === 'computer'
-                ? 'Controls: W / S or arrow keys, plus Space to pause or resume.'
-                : 'Controls: Player 1 uses W / S, Player 2 uses arrow keys, and Space pauses.'}
+                ? 'Controls: W / S or arrow keys, plus Space or Pause button.'
+                : 'Controls: Player 1 uses W / S, Player 2 uses arrow keys, Space pauses.'}
             </span>
           </div>
 
@@ -505,7 +528,7 @@ export function PongGame() {
               className="primary-button"
               onClick={handlePrimaryAction}
               type="button"
-              disabled={phase === 'running' || phase === 'between-rounds'}
+              disabled={phase === 'between-rounds'}
             >
               {primaryLabel}
             </button>
@@ -608,8 +631,8 @@ export function PongGame() {
             <ul className="rule-list">
               <li>Pick between AI play or local two-player before you start the match.</li>
               <li>Score targets of 5, 7, or 11 change how long each match runs.</li>
-              <li>The AI gets faster and cleaner as you raise the difficulty.</li>
-              <li>Each paddle contact adds a little pace and changes the ball angle.</li>
+              <li>Substepped collisions keep Blitz rallies crisp with zero paddle tunneling.</li>
+              <li>Each paddle contact adds spin and pace up to the speed cap.</li>
             </ul>
           </article>
 
@@ -617,9 +640,7 @@ export function PongGame() {
             <strong>Winning tips</strong>
             <ul className="rule-list">
               <li>Meet the ball with the upper or lower edge of your paddle to change its angle.</li>
-              <li>Shorter rallies are easier on expert, so reset your position after every return.</li>
-              <li>In two-player mode, recover to the center after each shot instead of chasing immediately.</li>
-              <li>Use the pause flow between long rallies if you need to reset the pace.</li>
+              <li>Recover to the center after each return to cover both corners.</li>
             </ul>
           </article>
         </aside>
@@ -637,9 +658,15 @@ function TouchButton({ label, onPressChange }: TouchButtonProps) {
   return (
     <button
       className="touch-button"
+      onPointerDown={(e) => {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId)
+        } catch {
+          // Ignore if synthetic event has no active pointer
+        }
+        onPressChange(true)
+      }}
       onPointerCancel={() => onPressChange(false)}
-      onPointerDown={() => onPressChange(true)}
-      onPointerLeave={() => onPressChange(false)}
       onPointerUp={() => onPressChange(false)}
       type="button"
     >
@@ -658,7 +685,6 @@ function getMatchConfig(
 
   return {
     ...baseConfig,
-    paddleSpeed: baseConfig.paddleSpeed * (mode === 'local' ? 1 : 1),
     ballSpeed: baseConfig.ballSpeed * multiplier,
     maxBallSpeed: baseConfig.maxBallSpeed * multiplier,
   }

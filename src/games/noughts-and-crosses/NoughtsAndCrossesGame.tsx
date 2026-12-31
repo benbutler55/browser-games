@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   calculateWinner,
   createEmptyBoard,
-  getBestMove,
+  getAiMove,
   getNextPlayer,
   isBoardFull,
+  type AiDifficulty,
   type Board,
   type Player,
 } from './gameLogic'
@@ -29,17 +31,34 @@ const modeLabels: Record<GameMode, string> = {
   computer: 'Vs computer',
 }
 
+const difficultyLabels: Record<AiDifficulty, string> = {
+  easy: 'Easy',
+  medium: 'Medium',
+  unbeatable: 'Unbeatable',
+}
+
 export function NoughtsAndCrossesGame() {
   const [mode, setMode] = useLocalStorage<GameMode>('nac-mode', 'local')
-  const [scores, setScores] = useLocalStorage<Scoreboard>('nac-scores', defaultScores)
-  const [starter, setStarter] = useLocalStorage<Player>('nac-starter', 'X')
+  const [difficulty, setDifficulty] = useLocalStorage<AiDifficulty>('nac-difficulty', 'unbeatable')
+  const [humanMark, setHumanMark] = useLocalStorage<Player>('nac-human-mark', 'X')
+  const [localScores, setLocalScores] = useLocalStorage<Scoreboard>('nac-scores-local', defaultScores)
+  const [cpuScores, setCpuScores] = useLocalStorage<Scoreboard>('nac-scores-computer', defaultScores)
+  const [localStarter, setLocalStarter] = useLocalStorage<Player>('nac-starter', 'X')
+
   const [board, setBoard] = useState<Board>(() => createEmptyBoard())
-  const [currentPlayer, setCurrentPlayer] = useState<Player>(starter)
+  const [currentPlayer, setCurrentPlayer] = useState<Player>(() =>
+    mode === 'computer' ? 'X' : localStarter,
+  )
+
+  const { play } = useSound()
+  const aiMark: Player = humanMark === 'X' ? 'O' : 'X'
+  const scores = mode === 'computer' ? cpuScores : localScores
+  const setScores = mode === 'computer' ? setCpuScores : setLocalScores
 
   const winnerResult = useMemo(() => calculateWinner(board), [board])
   const isDraw = !winnerResult && isBoardFull(board)
   const isRoundOver = Boolean(winnerResult) || isDraw
-  const isAiThinking = mode === 'computer' && currentPlayer === 'O' && !isRoundOver
+  const isAiThinking = mode === 'computer' && currentPlayer === aiMark && !isRoundOver
 
   const recordWin = useCallback(
     (winner: Player) => {
@@ -52,12 +71,10 @@ export function NoughtsAndCrossesGame() {
   )
 
   const recordDraw = useCallback(() => {
-    setScores((currentScores) => {
-      return {
-        ...currentScores,
-        draws: currentScores.draws + 1,
-      }
-    })
+    setScores((currentScores) => ({
+      ...currentScores,
+      draws: currentScores.draws + 1,
+    }))
   }, [setScores])
 
   const commitTurn = useCallback(
@@ -69,44 +86,80 @@ export function NoughtsAndCrossesGame() {
 
       if (nextWinner) {
         recordWin(nextWinner.winner)
+        if (mode === 'computer' && nextWinner.winner === aiMark) {
+          play('fail')
+        } else {
+          play('success')
+        }
         return
       }
 
       if (nextIsDraw) {
         recordDraw()
+        play('click')
         return
       }
 
+      play('move')
       setCurrentPlayer(getNextPlayer(actingPlayer))
     },
-    [recordDraw, recordWin],
+    [aiMark, mode, play, recordDraw, recordWin],
   )
 
+  // AI turn effect
   useEffect(() => {
-    if (!isAiThinking) {
-      return
-    }
+    if (!isAiThinking) return
 
     const timer = window.setTimeout(() => {
-      const move = getBestMove(board)
-
-      if (move === -1) {
-        return
-      }
+      const move = getAiMove(board, difficulty, aiMark, humanMark)
+      if (move === -1) return
 
       const nextBoard = [...board]
-      nextBoard[move] = 'O'
-      commitTurn(nextBoard, 'O')
-    }, 420)
+      nextBoard[move] = aiMark
+      commitTurn(nextBoard, aiMark)
+    }, 340)
 
     return () => window.clearTimeout(timer)
-  }, [board, commitTurn, isAiThinking])
+  }, [aiMark, board, commitTurn, difficulty, humanMark, isAiThinking])
+
+  const handleCellClick = useCallback(
+    (index: number) => {
+      if (board[index] || isRoundOver || isAiThinking) return
+
+      const nextBoard = [...board]
+      nextBoard[index] = currentPlayer
+      commitTurn(nextBoard, currentPlayer)
+    },
+    [board, commitTurn, currentPlayer, isAiThinking, isRoundOver],
+  )
+
+  // Keyboard 1-9 quick placement
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return
+      }
+      if (e.key >= '1' && e.key <= '9') {
+        handleCellClick(parseInt(e.key, 10) - 1)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handleCellClick])
 
   const statusMessage = winnerResult
-    ? `${winnerResult.winner} wins this round.`
+    ? mode === 'computer'
+      ? winnerResult.winner === humanMark
+        ? `You (${humanMark}) win this round!`
+        : `Computer (${aiMark}) wins this round.`
+      : `${winnerResult.winner} wins this round.`
     : isDraw
       ? 'This round ends in a draw.'
-      : mode === 'computer' && currentPlayer === 'O'
+      : isAiThinking
         ? 'Computer is choosing a move...'
         : `${currentPlayer} to move.`
 
@@ -115,41 +168,37 @@ export function NoughtsAndCrossesGame() {
     setCurrentPlayer(nextStarter)
   }
 
-  function handleCellClick(index: number) {
-    if (board[index] || isRoundOver || isAiThinking) {
-      return
-    }
-
-    const nextBoard = [...board]
-    nextBoard[index] = currentPlayer
-
-    commitTurn(nextBoard, currentPlayer)
+  function handleModeChange(nextMode: GameMode) {
+    if (nextMode === mode) return
+    setMode(nextMode)
+    resetRound(nextMode === 'computer' ? 'X' : localStarter)
   }
 
-  function handleModeChange(nextMode: GameMode) {
-    if (nextMode === mode) {
-      return
-    }
-
-    setMode(nextMode)
-    setScores(defaultScores)
-    setStarter('X')
+  function handleHumanMarkChange(mark: Player) {
+    if (mark === humanMark) return
+    setHumanMark(mark)
     resetRound('X')
   }
 
   function handleRestartRound() {
-    resetRound(starter)
+    resetRound(mode === 'computer' ? 'X' : localStarter)
   }
 
   function handleNextRound() {
-    const nextStarter = starter === 'X' ? 'O' : 'X'
-    setStarter(nextStarter)
-    resetRound(nextStarter)
+    if (mode === 'local') {
+      const nextStarter = localStarter === 'X' ? 'O' : 'X'
+      setLocalStarter(nextStarter)
+      resetRound(nextStarter)
+    } else {
+      resetRound('X')
+    }
   }
 
   function handleResetMatch() {
     setScores(defaultScores)
-    setStarter('X')
+    if (mode === 'local') {
+      setLocalStarter('X')
+    }
     resetRound('X')
   }
 
@@ -158,10 +207,9 @@ export function NoughtsAndCrossesGame() {
       <div className="play-header">
         <div>
           <span className="eyebrow">Playable now</span>
-          <h2>Board, score, and round flow are live.</h2>
+          <h2>Fast local matches or three computer difficulty tiers.</h2>
           <p>
-            This first shipped game proves the shared shell with a polished local
-            match mode and an unbeatable computer opponent.
+            Press keys 1–9 or click a square. Mode scores are tracked separately for local and computer games.
           </p>
         </div>
         <div className="mode-switch" role="tablist" aria-label="Game mode">
@@ -182,9 +230,47 @@ export function NoughtsAndCrossesGame() {
 
       <div className="noughts-layout">
         <div className="noughts-main">
+          {mode === 'computer' && (
+            <div className="action-row" style={{ gap: '0.75rem', flexWrap: 'wrap' }}>
+              <div className="mode-switch difficulty-switch" role="tablist" aria-label="AI Difficulty">
+                {(Object.keys(difficultyLabels) as AiDifficulty[]).map((tier) => (
+                  <button
+                    key={tier}
+                    className={tier === difficulty ? 'segment-button active' : 'segment-button'}
+                    onClick={() => {
+                      setDifficulty(tier)
+                      resetRound('X')
+                    }}
+                    role="tab"
+                    aria-selected={tier === difficulty}
+                    type="button"
+                  >
+                    {difficultyLabels[tier]}
+                  </button>
+                ))}
+              </div>
+              <div className="mode-switch" role="tablist" aria-label="Play as">
+                {(['X', 'O'] as Player[]).map((mark) => (
+                  <button
+                    key={mark}
+                    className={mark === humanMark ? 'segment-button active' : 'segment-button'}
+                    onClick={() => handleHumanMarkChange(mark)}
+                    role="tab"
+                    aria-selected={mark === humanMark}
+                    type="button"
+                  >
+                    Play {mark}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="score-grid">
             <article className="score-card">
-              <span className="score-label">X wins</span>
+              <span className="score-label">
+                {mode === 'computer' ? (humanMark === 'X' ? 'You (X)' : 'Computer (X)') : 'X wins'}
+              </span>
               <strong>{scores.X}</strong>
             </article>
             <article className="score-card">
@@ -193,7 +279,7 @@ export function NoughtsAndCrossesGame() {
             </article>
             <article className="score-card">
               <span className="score-label">
-                {mode === 'computer' ? 'Computer wins' : 'O wins'}
+                {mode === 'computer' ? (humanMark === 'O' ? 'You (O)' : 'Computer (O)') : 'O wins'}
               </span>
               <strong>{scores.O}</strong>
             </article>
@@ -203,8 +289,8 @@ export function NoughtsAndCrossesGame() {
             <strong>{statusMessage}</strong>
             <span>
               {mode === 'computer'
-                ? 'You play as X. The computer always takes O.'
-                : 'Take turns on the same device. X opens the first round.'}
+                ? `You play as ${humanMark} (${difficultyLabels[difficulty]} AI). X always opens.`
+                : 'Take turns on the same device. Starter alternates each round.'}
             </span>
           </div>
 
@@ -246,9 +332,9 @@ export function NoughtsAndCrossesGame() {
           <article className="game-detail">
             <strong>How it works</strong>
             <ul className="rule-list">
-              <li>Place three of the same mark in a row, column, or diagonal to win.</li>
-              <li>The starter alternates each time you begin a new round.</li>
-              <li>Scores and preferred mode are stored locally in your browser.</li>
+              <li>Place three matching marks in a row, column, or diagonal to win.</li>
+              <li>Use number keys 1–9 for quick keyboard play.</li>
+              <li>In Vs computer mode, choose Easy, Medium, or Unbeatable and play as X or O.</li>
             </ul>
           </article>
 
@@ -256,8 +342,7 @@ export function NoughtsAndCrossesGame() {
             <strong>Round tips</strong>
             <ul className="rule-list">
               <li>Taking the center early gives the most ways to create two threats at once.</li>
-              <li>Against the computer, blocking forks matters more than chasing a quick side line.</li>
-              <li>Use the alternating starter to keep matches fair across multiple rounds.</li>
+              <li>Against Unbeatable, optimal play always forces a draw.</li>
             </ul>
           </article>
         </aside>

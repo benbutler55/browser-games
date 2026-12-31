@@ -142,4 +142,46 @@ describe('advanceSnapshot', () => {
     expect(next.ballY).toBeLessThanOrEqual(BOARD_HEIGHT - BALL_SIZE)
     expect(next.velocityY).toBeLessThan(0)
   })
+
+  it('prevents high-speed Blitz ball from tunneling through paddle', () => {
+    const blitzConfig = {
+      ...difficultyConfig.expert,
+      ballSpeed: 120,
+      maxBallSpeed: 140,
+    }
+    const snapshot = {
+      ...createServeSnapshot(blitzConfig, 'left'),
+      playerY: 40,
+      ballX: 9,
+      ballY: 48,
+      velocityX: -140,
+      velocityY: 0,
+    }
+    const { snapshot: next, scorer, bounced } = advanceSnapshot(
+      snapshot,
+      0.032,
+      blitzConfig,
+      noInput,
+      'computer',
+    )
+    expect(scorer).toBeNull()
+    expect(bounced).toBe(true)
+    expect(next.velocityX).toBeGreaterThan(0)
+  })
+
+  it('clamps reflected ball total speed to maxBallSpeed', async () => {
+    const { reflectBall, PLAYER_X, PADDLE_WIDTH } = await import('./gameLogic')
+    const cfg = difficultyConfig.expert
+    const snap = {
+      ...createServeSnapshot(cfg, 'left'),
+      playerY: 40,
+      ballX: PLAYER_X,
+      ballY: 60,
+      velocityX: -cfg.maxBallSpeed,
+      velocityY: 50,
+    }
+    const reflected = reflectBall(snap, 40, PLAYER_X + PADDLE_WIDTH, cfg, 'right')
+    const speed = Math.hypot(reflected.velocityX, reflected.velocityY)
+    expect(speed).toBeLessThanOrEqual(cfg.maxBallSpeed + 0.001)
+  })
 })

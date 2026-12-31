@@ -4,7 +4,7 @@ export type Difficulty = 'easy' | 'medium' | 'hard'
 const CLUE_COUNTS: Record<Difficulty, number> = {
   easy: 42,
   medium: 32,
-  hard: 25,
+  hard: 26,
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -38,6 +38,72 @@ export function isValidPlacement(
   return true
 }
 
+function getCandidates(board: SudokuBoard, row: number, col: number): number[] {
+  const used = new Uint8Array(10)
+  for (let c = 0; c < 9; c++) used[board[row][c]] = 1
+  for (let r = 0; r < 9; r++) used[board[r][col]] = 1
+  const br = Math.floor(row / 3) * 3
+  const bc = Math.floor(col / 3) * 3
+  for (let r = br; r < br + 3; r++) {
+    for (let c = bc; c < bc + 3; c++) {
+      used[board[r][c]] = 1
+    }
+  }
+  const out: number[] = []
+  for (let n = 1; n <= 9; n++) {
+    if (!used[n]) out.push(n)
+  }
+  return out
+}
+
+/**
+ * Counts valid solutions up to `limit` using Minimum Remaining Values (MRV)
+ * heuristic for fast uniqueness verification.
+ */
+export function countSolutions(board: SudokuBoard, limit = 2): number {
+  const copy = board.map((row) => [...row])
+  let count = 0
+
+  function search(): void {
+    if (count >= limit) return
+
+    // Pick empty cell with fewest candidates (MRV)
+    let bestR = -1
+    let bestC = -1
+    let bestCandidates: number[] | null = null
+
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        if (copy[r][c] !== 0) continue
+        const cands = getCandidates(copy, r, c)
+        if (cands.length === 0) return
+        if (!bestCandidates || cands.length < bestCandidates.length) {
+          bestR = r
+          bestC = c
+          bestCandidates = cands
+          if (cands.length === 1) break
+        }
+      }
+      if (bestCandidates && bestCandidates.length === 1) break
+    }
+
+    if (bestR === -1) {
+      count++
+      return
+    }
+
+    for (const num of bestCandidates!) {
+      copy[bestR][bestC] = num
+      search()
+      copy[bestR][bestC] = 0
+      if (count >= limit) return
+    }
+  }
+
+  search()
+  return count
+}
+
 function fillBoard(board: SudokuBoard): boolean {
   for (let r = 0; r < 9; r++) {
     for (let c = 0; c < 9; c++) {
@@ -69,8 +135,8 @@ export function generatePuzzle(difficulty: Difficulty): {
 } {
   const solution = generateSolvedBoard()
   const puzzle = solution.map((row) => [...row])
-  const clues = CLUE_COUNTS[difficulty]
-  const cellsToRemove = 81 - clues
+  const targetClues = CLUE_COUNTS[difficulty]
+  const maxRemovals = 81 - targetClues
 
   const positions = shuffle(
     Array.from({ length: 81 }, (_, i) => [Math.floor(i / 9), i % 9] as [number, number]),
@@ -78,9 +144,14 @@ export function generatePuzzle(difficulty: Difficulty): {
 
   let removed = 0
   for (const [r, c] of positions) {
-    if (removed >= cellsToRemove) break
+    if (removed >= maxRemovals) break
+    const backup = puzzle[r][c]
     puzzle[r][c] = 0
-    removed++
+    if (countSolutions(puzzle, 2) === 1) {
+      removed++
+    } else {
+      puzzle[r][c] = backup
+    }
   }
 
   return { puzzle, solution }

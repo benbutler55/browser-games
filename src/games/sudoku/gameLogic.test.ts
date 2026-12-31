@@ -79,4 +79,28 @@ describe('getConflicts', () => {
     expect(conflicts.has('0,0')).toBe(true)
     expect(conflicts.has('0,1')).toBe(true)
   })
+
+  it('detects column conflicts', () => {
+    const board = Array.from({ length: 9 }, () => Array(9).fill(0))
+    board[0][4] = 7
+    board[6][4] = 7
+    const conflicts = getConflicts(board)
+    expect(conflicts.has('0,4')).toBe(true)
+    expect(conflicts.has('6,4')).toBe(true)
+  })
+
+  it('detects 3x3 box conflicts', () => {
+    const board = Array.from({ length: 9 }, () => Array(9).fill(0))
+    board[0][0] = 3
+    board[2][2] = 3
+    const conflicts = getConflicts(board)
+    expect(conflicts.has('0,0')).toBe(true)
+    expect(conflicts.has('2,2')).toBe(true)
+  })
+
+  it('generates puzzles with a unique solution', async () => {
+    const { countSolutions } = await import('./gameLogic')
+    const { puzzle } = generatePuzzle('medium')
+    expect(countSolutions(puzzle, 2)).toBe(1)
+  })
 })

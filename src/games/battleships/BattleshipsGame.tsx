@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   BOARD_SIZE,
   DEFAULT_FLEET,
+  canPlaceShip,
   createBoardState,
   createRandomFleet,
   countSunkShips,
   fireShot,
+  getShipCells,
   getVisibleCellState,
   isFleetPlaced,
   removeShip,
   upsertShip,
   type BoardState,
   type Orientation,
+  type Position,
 } from './gameLogic'
 import {
   createInitialAiMemory,
@@ -41,14 +45,22 @@ const difficultyLabels: Record<Difficulty, string> = {
   hard: 'Hard',
 }
 
-function describeShot(result: 'miss' | 'hit' | 'sunk', actor: 'You' | 'Computer'): string {
-  if (result === 'miss') {
-    return `${actor} missed.`
-  }
-  if (result === 'hit') {
-    return `${actor} scored a hit.`
-  }
-  return `${actor} sank a ship.`
+const SHIP_NAMES = ['Carrier', 'Battleship', 'Cruiser', 'Submarine', 'Destroyer'] as const
+const COL_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J']
+
+function coordName(row: number, col: number): string {
+  return `${COL_LETTERS[col]}${row + 1}`
+}
+
+function describeShot(
+  result: 'miss' | 'hit' | 'sunk',
+  actor: 'You' | 'Computer',
+  coord: string,
+  shipName?: string,
+): string {
+  if (result === 'miss') return `${actor} fired at ${coord} — miss.`
+  if (result === 'hit') return `${actor} hit a ship at ${coord}!`
+  return `${actor} sank ${shipName ? `the ${shipName}` : 'a ship'} at ${coord}!`
 }
 
 function nextUnplacedShipId(ships: BoardState['ships']): number | null {
@@ -68,10 +80,13 @@ export function BattleshipsGame() {
   const [turn, setTurn] = useState<Turn>('player')
   const [orientation, setOrientation] = useState<Orientation>('horizontal')
   const [selectedShipId, setSelectedShipId] = useState(0)
-  const [lastEvent, setLastEvent] = useState('Place your fleet to begin.')
+  const [hoverCell, setHoverCell] = useState<Position | null>(null)
+  const [lastEvent, setLastEvent] = useState('Place your fleet to begin. Press R or right-click to rotate.')
   const [playerBoard, setPlayerBoard] = useState<BoardState>(() => createBoardState(BOARD_SIZE))
   const [enemyBoard, setEnemyBoard] = useState<BoardState>(() => createBoardState(BOARD_SIZE))
   const [aiMemory, setAiMemory] = useState<AiMemory>(() => createInitialAiMemory())
+
+  const { play } = useSound()
 
   const placementComplete = useMemo(
     () => isFleetPlaced(playerBoard.ships, DEFAULT_FLEET),
@@ -79,6 +94,45 @@ export function BattleshipsGame() {
   )
   const playerSunkCount = useMemo(() => countSunkShips(playerBoard), [playerBoard])
   const enemySunkCount = useMemo(() => countSunkShips(enemyBoard), [enemyBoard])
+
+  // Press R during placement to rotate
+  useEffect(() => {
+    if (phase !== 'placement') return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return
+      }
+      if (e.key.toLowerCase() === 'r') {
+        e.preventDefault()
+        setOrientation((curr) => (curr === 'horizontal' ? 'vertical' : 'horizontal'))
+        play('click')
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [phase, play])
+
+  // Live hover preview cells for current ship placement
+  const previewMap = useMemo(() => {
+    const map = new Map<string, 'valid' | 'invalid'>()
+    if (phase !== 'placement' || !hoverCell) return map
+
+    const candidate = {
+      id: selectedShipId,
+      length: DEFAULT_FLEET[selectedShipId],
+      row: hoverCell[0],
+      col: hoverCell[1],
+      orientation,
+    }
+    const valid = canPlaceShip(playerBoard.ships, candidate, BOARD_SIZE)
+    for (const [r, c] of getShipCells(candidate)) {
+      if (r >= 0 && r < BOARD_SIZE && c >= 0 && c < BOARD_SIZE) {
+        map.set(`${r},${c}`, valid ? 'valid' : 'invalid')
+      }
+    }
+    return map
+  }, [phase, hoverCell, selectedShipId, orientation, playerBoard.ships])
 
   const statusMessage =
     phase === 'placement'
@@ -89,12 +143,10 @@ export function BattleshipsGame() {
           : 'Defeat. The computer sank your fleet first.'
         : turn === 'ai'
           ? 'Computer is choosing a target...'
-          : 'Your turn. Fire on the enemy board.'
+          : 'Your turn. Fire on enemy waters.'
 
   function handlePlaceShip(row: number, col: number) {
-    if (phase !== 'placement') {
-      return
-    }
+    if (phase !== 'placement') return
 
     const length = DEFAULT_FLEET[selectedShipId]
     const nextShips = upsertShip(
@@ -110,7 +162,8 @@ export function BattleshipsGame() {
     )
 
     if (!nextShips) {
-      setLastEvent('That ship does not fit there. Try another position.')
+      setLastEvent(`${SHIP_NAMES[selectedShipId]} (${length}) does not fit at ${coordName(row, col)}.`)
+      play('fail')
       return
     }
 
@@ -119,19 +172,18 @@ export function BattleshipsGame() {
       ships: nextShips,
       shots: [],
     }))
+    play('move')
 
     const nextId = nextUnplacedShipId(nextShips)
     if (nextId !== null) {
       setSelectedShipId(nextId)
     }
 
-    setLastEvent(`Placed ship length ${length}.`)
+    setLastEvent(`Placed ${SHIP_NAMES[selectedShipId]} (${length}) at ${coordName(row, col)}.`)
   }
 
   function handleStartBattle() {
-    if (!placementComplete) {
-      return
-    }
+    if (!placementComplete) return
 
     setEnemyBoard({
       size: BOARD_SIZE,
@@ -140,29 +192,33 @@ export function BattleshipsGame() {
     })
     setPlayerBoard((current) => ({ ...current, shots: [] }))
     setAiMemory(createInitialAiMemory())
+    setHoverCell(null)
     setPhase('battle')
     setTurn('player')
     setLastEvent('Battle started. Fire the first shot.')
+    play('pop')
   }
 
   function handleEnemyCellClick(row: number, col: number) {
-    if (phase !== 'battle' || turn !== 'player') {
-      return
-    }
+    if (phase !== 'battle' || turn !== 'player') return
 
     const outcome = fireShot(enemyBoard, [row, col])
-    if (outcome.result === 'repeat') {
-      return
-    }
+    if (outcome.result === 'repeat') return
 
+    const shipName = outcome.targetShipId !== null ? SHIP_NAMES[outcome.targetShipId] : undefined
     setEnemyBoard(outcome.board)
-    setLastEvent(describeShot(outcome.result, 'You'))
+    setLastEvent(describeShot(outcome.result, 'You', coordName(row, col), shipName))
 
     if (outcome.gameOver) {
       setPhase('game-over')
       setScores((current) => ({ ...current, wins: current.wins + 1 }))
+      play('success')
       return
     }
+
+    if (outcome.result === 'sunk') play('pop')
+    else if (outcome.result === 'hit') play('hit')
+    else play('click')
 
     setTurn('ai')
   }
@@ -176,6 +232,7 @@ export function BattleshipsGame() {
     }))
     setSelectedShipId(0)
     setLastEvent('Fleet randomized. Start the battle when ready.')
+    play('click')
   }
 
   function handleClearFleet() {
@@ -186,6 +243,7 @@ export function BattleshipsGame() {
     }))
     setSelectedShipId(0)
     setLastEvent('Fleet cleared. Place ships again.')
+    play('click')
   }
 
   function handleRemoveSelectedShip() {
@@ -194,7 +252,8 @@ export function BattleshipsGame() {
       ships: removeShip(current.ships, selectedShipId),
       shots: current.shots,
     }))
-    setLastEvent(`Removed ship length ${DEFAULT_FLEET[selectedShipId]}.`)
+    setLastEvent(`Removed ${SHIP_NAMES[selectedShipId]}.`)
+    play('click')
   }
 
   function handleNewRound() {
@@ -202,7 +261,8 @@ export function BattleshipsGame() {
     setTurn('player')
     setOrientation('horizontal')
     setSelectedShipId(0)
-    setLastEvent('Place your fleet to begin.')
+    setHoverCell(null)
+    setLastEvent('Place your fleet to begin. Press R or right-click to rotate.')
     setAiMemory(createInitialAiMemory())
     setPlayerBoard(createBoardState(BOARD_SIZE))
     setEnemyBoard(createBoardState(BOARD_SIZE))
@@ -214,9 +274,7 @@ export function BattleshipsGame() {
   }
 
   useEffect(() => {
-    if (phase !== 'battle' || turn !== 'ai') {
-      return
-    }
+    if (phase !== 'battle' || turn !== 'ai') return
 
     const timer = window.setTimeout(() => {
       const shot = getNextAiShot(difficulty, aiMemory, playerBoard.shots, BOARD_SIZE)
@@ -227,23 +285,41 @@ export function BattleshipsGame() {
         return
       }
 
+      const sunkShip =
+        outcome.result === 'sunk' && outcome.targetShipId !== null
+          ? outcome.board.ships.find((s) => s.id === outcome.targetShipId)
+          : undefined
+      const sunkShipCells = sunkShip ? getShipCells(sunkShip) : undefined
+      const shipName = outcome.targetShipId !== null ? SHIP_NAMES[outcome.targetShipId] : undefined
+
       setPlayerBoard(outcome.board)
       setAiMemory((current) =>
-        recordAiShotResult(current, shot, outcome.result, BOARD_SIZE, outcome.board.shots),
+        recordAiShotResult(
+          current,
+          shot,
+          outcome.result,
+          BOARD_SIZE,
+          outcome.board.shots,
+          sunkShipCells,
+        ),
       )
-      setLastEvent(describeShot(outcome.result, 'Computer'))
+      setLastEvent(describeShot(outcome.result, 'Computer', coordName(shot[0], shot[1]), shipName))
 
       if (outcome.gameOver) {
         setPhase('game-over')
         setScores((current) => ({ ...current, losses: current.losses + 1 }))
+        play('fail')
         return
       }
 
+      if (outcome.result === 'sunk' || outcome.result === 'hit') play('hit')
+      else play('click')
+
       setTurn('player')
-    }, 550)
+    }, 480)
 
     return () => window.clearTimeout(timer)
-  }, [phase, turn, difficulty, aiMemory, playerBoard, setScores])
+  }, [phase, turn, difficulty, aiMemory, playerBoard, play, setScores])
 
   return (
     <div className="battleships-layout">
@@ -290,7 +366,7 @@ export function BattleshipsGame() {
               </span>
             </div>
 
-            <div className="battleships-ship-picker" role="radiogroup" aria-label="Select ship length">
+            <div className="battleships-ship-picker" role="radiogroup" aria-label="Select ship">
               {DEFAULT_FLEET.map((length, shipId) => {
                 const placed = playerBoard.ships.some((ship) => ship.id === shipId)
                 return (
@@ -302,7 +378,7 @@ export function BattleshipsGame() {
                     className={`segment-button ${selectedShipId === shipId ? 'active' : ''}`}
                     onClick={() => setSelectedShipId(shipId)}
                   >
-                    L{length} {placed ? '✓' : ''}
+                    {SHIP_NAMES[shipId]} ({length}) {placed ? '✓' : ''}
                   </button>
                 )
               })}
@@ -318,7 +394,7 @@ export function BattleshipsGame() {
                   )
                 }
               >
-                Rotate ({orientation === 'horizontal' ? 'Horizontal' : 'Vertical'})
+                Rotate [R] ({orientation === 'horizontal' ? 'Horizontal' : 'Vertical'})
               </button>
               <button type="button" className="ghost-button" onClick={handleRandomizeFleet}>
                 Randomize fleet
@@ -349,19 +425,41 @@ export function BattleshipsGame() {
                 {playerSunkCount}/{DEFAULT_FLEET.length} sunk
               </span>
             </div>
-            <div className="battleships-board" role="grid" aria-label="Your board">
+            <div
+              className="battleships-board"
+              role="grid"
+              aria-label="Your board"
+              onMouseLeave={() => setHoverCell(null)}
+              onContextMenu={(e) => {
+                if (phase === 'placement') {
+                  e.preventDefault()
+                  setOrientation((curr) => (curr === 'horizontal' ? 'vertical' : 'horizontal'))
+                  play('click')
+                }
+              }}
+            >
               {Array.from({ length: BOARD_SIZE }, (_, row) =>
                 Array.from({ length: BOARD_SIZE }, (_, col) => {
                   const state = getVisibleCellState(playerBoard, row, col, true)
+                  const preview = previewMap.get(`${row},${col}`)
+                  const previewStyle =
+                    preview === 'valid'
+                      ? { outline: '2px solid #2f9e44', background: 'rgba(47, 158, 68, 0.35)' }
+                      : preview === 'invalid'
+                        ? { outline: '2px solid #e03131', background: 'rgba(224, 49, 49, 0.35)' }
+                        : undefined
 
                   return (
                     <button
                       key={`player-${row}-${col}`}
                       type="button"
                       className={`battleships-cell ${state}`}
+                      style={previewStyle}
+                      onMouseEnter={() => phase === 'placement' && setHoverCell([row, col])}
+                      onFocus={() => phase === 'placement' && setHoverCell([row, col])}
                       onClick={() => handlePlaceShip(row, col)}
                       disabled={phase !== 'placement'}
-                      aria-label={`Row ${row + 1}, column ${col + 1}`}
+                      aria-label={`Your cell ${coordName(row, col)}, ${state}`}
                     />
                   )
                 }),
@@ -380,7 +478,7 @@ export function BattleshipsGame() {
               {Array.from({ length: BOARD_SIZE }, (_, row) =>
                 Array.from({ length: BOARD_SIZE }, (_, col) => {
                   const state = getVisibleCellState(enemyBoard, row, col, false)
-                  const canFire = phase === 'battle' && turn === 'player'
+                  const canFire = phase === 'battle' && turn === 'player' && state === 'water'
 
                   return (
                     <button
@@ -389,7 +487,7 @@ export function BattleshipsGame() {
                       className={`battleships-cell ${state}`}
                       onClick={() => handleEnemyCellClick(row, col)}
                       disabled={!canFire}
-                      aria-label={`Target row ${row + 1}, column ${col + 1}`}
+                      aria-label={`Target ${coordName(row, col)}, ${state === 'water' ? 'unfired' : state}`}
                     />
                   )
                 }),
@@ -412,9 +510,9 @@ export function BattleshipsGame() {
         <article className="game-detail">
           <strong>How to play</strong>
           <ul className="rule-list">
-            <li>Place your full fleet before the battle starts.</li>
-            <li>Click enemy cells to fire one shot per turn.</li>
-            <li>Hit every segment of a ship to sink it.</li>
+            <li>Place all 5 ships (Carrier 5, Battleship 4, Cruiser 3, Submarine 3, Destroyer 2).</li>
+            <li>Hover over your board to preview placement; press R or right-click to rotate.</li>
+            <li>Click unfired cells in Enemy waters to take turns firing.</li>
             <li>Sink all five enemy ships before yours are sunk.</li>
           </ul>
         </article>
@@ -423,9 +521,8 @@ export function BattleshipsGame() {
           <strong>AI difficulty</strong>
           <ul className="rule-list">
             <li>Easy fires random legal shots.</li>
-            <li>Medium hunts nearby cells after a hit.</li>
-            <li>Hard uses checkerboard hunting with line follow-ups.</li>
-            <li>Use New round to quickly replay with the same settings.</li>
+            <li>Medium hunts adjacent cells after scoring a hit.</li>
+            <li>Hard uses checkerboard search, tracks multiple damaged ships, and follows lines.</li>
           </ul>
         </article>
       </div>

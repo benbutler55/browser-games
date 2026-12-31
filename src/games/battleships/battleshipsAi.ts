@@ -54,54 +54,69 @@ function getAvailableShots(firedShots: Position[], boardSize: number): Position[
   return available
 }
 
+/** Find line extensions or internal gaps for collinear clusters of unresolved hits */
+function findLineFollowUps(
+  unresolvedHits: Position[],
+  firedShots: Position[],
+  boardSize: number,
+): Position[] {
+  const candidates: Position[] = []
+  const seen = new Set<string>()
+
+  const addCandidate = (pos: Position) => {
+    const [r, c] = pos
+    if (r < 0 || r >= boardSize || c < 0 || c >= boardSize) return
+    if (isKnownShot(firedShots, pos)) return
+    const key = toKey(pos)
+    if (!seen.has(key)) {
+      seen.add(key)
+      candidates.push(pos)
+    }
+  }
+
+  // Group by row
+  const byRow = new Map<number, number[]>()
+  const byCol = new Map<number, number[]>()
+  for (const [r, c] of unresolvedHits) {
+    byRow.set(r, [...(byRow.get(r) ?? []), c])
+    byCol.set(c, [...(byCol.get(c) ?? []), r])
+  }
+
+  for (const [row, cols] of byRow) {
+    if (cols.length < 2) continue
+    const sorted = [...cols].sort((a, b) => a - b)
+    // Internal gaps
+    for (let c = sorted[0] + 1; c < sorted[sorted.length - 1]; c++) {
+      if (!cols.includes(c)) addCandidate([row, c])
+    }
+    // Ends
+    addCandidate([row, sorted[0] - 1])
+    addCandidate([row, sorted[sorted.length - 1] + 1])
+  }
+
+  for (const [col, rows] of byCol) {
+    if (rows.length < 2) continue
+    const sorted = [...rows].sort((a, b) => a - b)
+    for (let r = sorted[0] + 1; r < sorted[sorted.length - 1]; r++) {
+      if (!rows.includes(r)) addCandidate([r, col])
+    }
+    addCandidate([sorted[0] - 1, col])
+    addCandidate([sorted[sorted.length - 1] + 1, col])
+  }
+
+  return candidates
+}
+
 function pickHardTarget(
   memory: AiMemory,
   firedShots: Position[],
   boardSize: number,
   availableShots: Position[],
 ): Position {
-  const unresolvedHits = memory.unresolvedHits
-
-  if (unresolvedHits.length >= 2) {
-    const sortedByRow = [...unresolvedHits].sort((a, b) => a[0] - b[0])
-    const sortedByCol = [...unresolvedHits].sort((a, b) => a[1] - b[1])
-    const sameRow = unresolvedHits.every((position) => position[0] === unresolvedHits[0][0])
-    const sameCol = unresolvedHits.every((position) => position[1] === unresolvedHits[0][1])
-
-    if (sameRow) {
-      const row = unresolvedHits[0][0]
-      const left: Position = [row, sortedByCol[0][1] - 1]
-      const right: Position = [row, sortedByCol[sortedByCol.length - 1][1] + 1]
-      const candidates = [left, right].filter(
-        ([candidateRow, candidateCol]) =>
-          candidateRow >= 0 &&
-          candidateRow < boardSize &&
-          candidateCol >= 0 &&
-          candidateCol < boardSize &&
-          !isKnownShot(firedShots, [candidateRow, candidateCol]),
-      )
-
-      if (candidates.length > 0) {
-        return randomItem(candidates)
-      }
-    }
-
-    if (sameCol) {
-      const col = unresolvedHits[0][1]
-      const up: Position = [sortedByRow[0][0] - 1, col]
-      const down: Position = [sortedByRow[sortedByRow.length - 1][0] + 1, col]
-      const candidates = [up, down].filter(
-        ([candidateRow, candidateCol]) =>
-          candidateRow >= 0 &&
-          candidateRow < boardSize &&
-          candidateCol >= 0 &&
-          candidateCol < boardSize &&
-          !isKnownShot(firedShots, [candidateRow, candidateCol]),
-      )
-
-      if (candidates.length > 0) {
-        return randomItem(candidates)
-      }
+  if (memory.unresolvedHits.length >= 2) {
+    const lineCandidates = findLineFollowUps(memory.unresolvedHits, firedShots, boardSize)
+    if (lineCandidates.length > 0) {
+      return randomItem(lineCandidates)
     }
   }
 
@@ -131,6 +146,7 @@ export function recordAiShotResult(
   result: ShotResult,
   boardSize: number,
   firedShots: Position[],
+  sunkShipCells?: Position[],
 ): AiMemory {
   let targetQueue = memory.targetQueue.filter((queued) => !isKnownShot(firedShots, queued))
   let unresolvedHits = [...memory.unresolvedHits]
@@ -142,19 +158,29 @@ export function recordAiShotResult(
 
     const neighbors = getNeighbors(shot, boardSize)
     for (const neighbor of neighbors) {
-      if (isKnownShot(firedShots, neighbor)) {
-        continue
-      }
-      if (positionAlreadyListed(targetQueue, neighbor)) {
-        continue
-      }
+      if (isKnownShot(firedShots, neighbor)) continue
+      if (positionAlreadyListed(targetQueue, neighbor)) continue
       targetQueue.push(neighbor)
     }
   }
 
   if (result === 'sunk') {
-    unresolvedHits = []
-    targetQueue = []
+    if (sunkShipCells && sunkShipCells.length > 0) {
+      const sunkSet = new Set(sunkShipCells.map(toKey))
+      unresolvedHits = unresolvedHits.filter((pos) => !sunkSet.has(toKey(pos)))
+      // Rebuild targetQueue purely from remaining unresolved hits (other damaged ships!)
+      targetQueue = []
+      for (const hit of unresolvedHits) {
+        for (const neighbor of getNeighbors(hit, boardSize)) {
+          if (!isKnownShot(firedShots, neighbor) && !positionAlreadyListed(targetQueue, neighbor)) {
+            targetQueue.push(neighbor)
+          }
+        }
+      }
+    } else {
+      unresolvedHits = []
+      targetQueue = []
+    }
   }
 
   return {

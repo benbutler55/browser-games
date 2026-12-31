@@ -85,68 +85,84 @@ export function advanceSnapshot(
   config: DifficultyConfig,
   input: InputState,
   controlMode: ControlMode,
-) {
-  const playerDirection = Number(input.playerDown) - Number(input.playerUp)
-  const playerY = clamp(
-    snapshot.playerY + playerDirection * config.paddleSpeed * deltaSeconds,
-    0,
-    BOARD_HEIGHT - PADDLE_HEIGHT,
-  )
+): { snapshot: PongSnapshot; scorer: PaddleSide | null; bounced: boolean } {
+  const travel = Math.hypot(snapshot.velocityX, snapshot.velocityY) * deltaSeconds
+  // Substep so high-speed balls never tunnel through paddles
+  const substeps = Math.max(1, Math.min(12, Math.ceil(travel / (PADDLE_WIDTH * 0.6))))
+  const dt = deltaSeconds / substeps
 
-  const aiY =
-    controlMode === 'local'
-      ? clamp(
-          snapshot.aiY +
-            (Number(input.opponentDown) - Number(input.opponentUp)) * config.paddleSpeed * deltaSeconds,
-          0,
-          BOARD_HEIGHT - PADDLE_HEIGHT,
-        )
-      : moveAi(snapshot, deltaSeconds, config)
+  let current = snapshot
+  let bounced = false
 
-  let nextSnapshot: PongSnapshot = {
-    ...snapshot,
-    playerY,
-    aiY,
-    ballX: snapshot.ballX + snapshot.velocityX * deltaSeconds,
-    ballY: snapshot.ballY + snapshot.velocityY * deltaSeconds,
-  }
+  for (let i = 0; i < substeps; i++) {
+    const playerDirection = Number(input.playerDown) - Number(input.playerUp)
+    const playerY = clamp(
+      current.playerY + playerDirection * config.paddleSpeed * dt,
+      0,
+      BOARD_HEIGHT - PADDLE_HEIGHT,
+    )
 
-  if (nextSnapshot.ballY <= 0) {
-    nextSnapshot = {
-      ...nextSnapshot,
-      ballY: 0,
-      velocityY: Math.abs(nextSnapshot.velocityY),
+    const aiY =
+      controlMode === 'local'
+        ? clamp(
+            current.aiY +
+              (Number(input.opponentDown) - Number(input.opponentUp)) * config.paddleSpeed * dt,
+            0,
+            BOARD_HEIGHT - PADDLE_HEIGHT,
+          )
+        : moveAi(current, dt, config)
+
+    let next: PongSnapshot = {
+      ...current,
+      playerY,
+      aiY,
+      ballX: current.ballX + current.velocityX * dt,
+      ballY: current.ballY + current.velocityY * dt,
     }
-  }
 
-  if (nextSnapshot.ballY + BALL_SIZE >= BOARD_HEIGHT) {
-    nextSnapshot = {
-      ...nextSnapshot,
-      ballY: BOARD_HEIGHT - BALL_SIZE,
-      velocityY: -Math.abs(nextSnapshot.velocityY),
+    if (next.ballY <= 0) {
+      next = {
+        ...next,
+        ballY: 0,
+        velocityY: Math.abs(next.velocityY),
+      }
+      bounced = true
     }
+
+    if (next.ballY + BALL_SIZE >= BOARD_HEIGHT) {
+      next = {
+        ...next,
+        ballY: BOARD_HEIGHT - BALL_SIZE,
+        velocityY: -Math.abs(next.velocityY),
+      }
+      bounced = true
+    }
+
+    if (shouldBounce(next, playerY, PLAYER_X) && next.velocityX < 0) {
+      next = reflectBall(next, playerY, PLAYER_X + PADDLE_WIDTH, config, 'right')
+      bounced = true
+    }
+
+    if (shouldBounce(next, aiY, AI_X) && next.velocityX > 0) {
+      next = reflectBall(next, aiY, AI_X - BALL_SIZE, config, 'left')
+      bounced = true
+    }
+
+    if (next.ballX + BALL_SIZE < 0) {
+      return { snapshot: next, scorer: 'ai', bounced }
+    }
+
+    if (next.ballX > BOARD_WIDTH) {
+      return { snapshot: next, scorer: 'player', bounced }
+    }
+
+    current = next
   }
 
-  if (shouldBounce(nextSnapshot, playerY, PLAYER_X) && nextSnapshot.velocityX < 0) {
-    nextSnapshot = reflectBall(nextSnapshot, playerY, PLAYER_X + PADDLE_WIDTH, config, 'right')
-  }
-
-  if (shouldBounce(nextSnapshot, aiY, AI_X) && nextSnapshot.velocityX > 0) {
-    nextSnapshot = reflectBall(nextSnapshot, aiY, AI_X - BALL_SIZE, config, 'left')
-  }
-
-  if (nextSnapshot.ballX + BALL_SIZE < 0) {
-    return { snapshot: nextSnapshot, scorer: 'ai' as const }
-  }
-
-  if (nextSnapshot.ballX > BOARD_WIDTH) {
-    return { snapshot: nextSnapshot, scorer: 'player' as const }
-  }
-
-  return { snapshot: nextSnapshot, scorer: null }
+  return { snapshot: current, scorer: null, bounced }
 }
 
-function moveAi(snapshot: PongSnapshot, deltaSeconds: number, config: DifficultyConfig) {
+export function moveAi(snapshot: PongSnapshot, deltaSeconds: number, config: DifficultyConfig) {
   const aiCenter = snapshot.aiY + PADDLE_HEIGHT / 2
   const ballCenter =
     snapshot.ballY + BALL_SIZE / 2 + snapshot.velocityY * config.aiBias * deltaSeconds
@@ -168,22 +184,34 @@ function shouldBounce(snapshot: PongSnapshot, paddleY: number, paddleX: number) 
   return overlapsX && overlapsY
 }
 
-function reflectBall(
+export function reflectBall(
   snapshot: PongSnapshot,
   paddleY: number,
   nextBallX: number,
   config: DifficultyConfig,
   direction: 'left' | 'right',
-) {
+): PongSnapshot {
   const paddleCenter = paddleY + PADDLE_HEIGHT / 2
   const ballCenter = snapshot.ballY + BALL_SIZE / 2
-  const impact = (ballCenter - paddleCenter) / (PADDLE_HEIGHT / 2)
-  const speed = Math.min(
+  const impact = clamp((ballCenter - paddleCenter) / (PADDLE_HEIGHT / 2), -1, 1)
+  const targetSpeed = Math.min(
     Math.hypot(snapshot.velocityX, snapshot.velocityY) * 1.04,
     config.maxBallSpeed,
   )
-  const velocityY = clamp(snapshot.velocityY + impact * config.spinForce, -52, 52)
-  const velocityXMagnitude = Math.max(Math.sqrt(Math.max(speed ** 2 - velocityY ** 2, 0)), speed * 0.52)
+  let velocityY = clamp(snapshot.velocityY + impact * config.spinForce, -52, 52)
+  let velocityXMagnitude = Math.max(
+    Math.sqrt(Math.max(targetSpeed ** 2 - velocityY ** 2, 0)),
+    targetSpeed * 0.52,
+  )
+
+  // Normalize total speed so it strictly never exceeds config.maxBallSpeed
+  const totalSpeed = Math.hypot(velocityXMagnitude, velocityY)
+  if (totalSpeed > config.maxBallSpeed) {
+    const scale = config.maxBallSpeed / totalSpeed
+    velocityXMagnitude *= scale
+    velocityY *= scale
+  }
+
   const velocityX = direction === 'right' ? velocityXMagnitude : -velocityXMagnitude
 
   return {
