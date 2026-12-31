@@ -906,6 +906,7 @@ img {
 
 .solitaire-board {
   --solitaire-gap: 14px;
+  --solitaire-card-height: 10.6rem;
   display: grid;
   gap: 20px;
   min-width: 0;
@@ -948,7 +949,7 @@ img {
 .solitaire-slot {
   display: grid;
   place-items: stretch;
-  min-height: 8.4rem;
+  height: var(--solitaire-card-height);
   border-radius: 18px;
   border: 1px dashed rgba(36, 24, 13, 0.16);
   background: rgba(255, 255, 255, 0.18);
@@ -970,7 +971,7 @@ img {
 .solitaire-waste-fan {
   grid-column: span 2;
   position: relative;
-  min-height: 8.4rem;
+  height: var(--solitaire-card-height);
   min-width: 0;
 }
 
@@ -987,7 +988,11 @@ img {
 
 .waste-fanned-card:disabled {
   cursor: default;
-  opacity: 0.94;
+  opacity: 1;
+}
+
+.waste-fanned-card:disabled .solitaire-playing-card {
+  filter: brightness(0.95);
 }
 
 .selected-slot {
@@ -1004,7 +1009,7 @@ img {
 .slot-label {
   display: grid;
   place-items: center;
-  min-height: 8.4rem;
+  height: 100%;
   color: var(--text-soft);
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -1020,9 +1025,9 @@ img {
 .solitaire-card-back,
 .solitaire-playing-card {
   display: grid;
-  align-content: start;
-  min-height: 8.4rem;
-  padding: 0.9rem 0.85rem;
+  align-content: stretch;
+  height: var(--solitaire-card-height);
+  padding: 0.75rem 0.7rem;
   border-radius: 18px;
   border: 1px solid rgba(36, 24, 13, 0.14);
   background: linear-gradient(180deg, #fffdf9, #f7f1e8);
@@ -1030,6 +1035,15 @@ img {
   font-weight: 800;
   text-align: left;
   box-shadow: 0 10px 20px rgba(61, 41, 18, 0.08);
+}
+
+.solitaire-card-back {
+  grid-template-rows: auto 1fr;
+  gap: 0.35rem;
+}
+
+.solitaire-playing-card.face-down {
+  grid-template-rows: 1fr;
 }
 
 .solitaire-card-back,
@@ -1098,8 +1112,8 @@ img {
 
 .card-pips {
   align-content: center;
-  gap: 0.15rem;
-  padding: 1.3rem 0.35rem;
+  gap: 0.1rem;
+  padding: 1.1rem 0.3rem;
 }
 
 .pip-row {
@@ -1114,7 +1128,7 @@ img {
 }
 
 .pip {
-  font-size: 1.2rem;
+  font-size: 1.1rem;
   line-height: 1;
 }
 
@@ -1122,20 +1136,20 @@ img {
 .rank-2 .pip,
 .rank-3 .pip,
 .rank-5 .pip {
-  font-size: 1.4rem;
+  font-size: 1.3rem;
 }
 
 .face-illustration {
   position: relative;
   align-content: center;
   justify-items: center;
-  gap: 0.35rem;
-  padding: 1.3rem 0.6rem;
+  gap: 0.25rem;
+  padding: 1.1rem 0.5rem;
 }
 
 .face-frame {
   position: absolute;
-  inset: 1.6rem 1rem;
+  inset: 1.4rem 0.85rem;
   border-radius: 16px;
   border: 1px solid rgba(36, 24, 13, 0.12);
   background:
@@ -1152,17 +1166,17 @@ img {
 .face-badge {
   display: grid;
   place-items: center;
-  width: 3rem;
+  width: 2.75rem;
   aspect-ratio: 1;
   border-radius: 50%;
   border: 1px solid currentColor;
   font-family: var(--serif);
-  font-size: 1.45rem;
+  font-size: 1.35rem;
   background: #fffdf9;
 }
 
 .face-suit {
-  font-size: 2rem;
+  font-size: 1.85rem;
   line-height: 1;
 }
 
@@ -1191,7 +1205,7 @@ img {
 .tableau-card .solitaire-playing-card,
 .tableau-card .solitaire-card-back,
 .tableau-card .solitaire-playing-card.face-down {
-  min-height: 8.4rem;
+  height: var(--solitaire-card-height);
 }
 
 .empty-tableau {
@@ -2763,15 +2777,32 @@ img {
     border-radius: 18px;
   }
 
-  .solitaire-playing-card,
-  .solitaire-card-back,
-  .solitaire-playing-card.face-down,
-  .slot-label {
-    min-height: 7.2rem;
-  }
-
   .solitaire-board {
     --solitaire-gap: 6px;
+    --solitaire-card-height: 8.8rem;
+  }
+
+  .solitaire-playing-card,
+  .solitaire-card-back {
+    padding: 0.5rem 0.45rem;
+  }
+
+  .card-pips {
+    padding: 0.9rem 0.2rem;
+    gap: 0.05rem;
+  }
+
+  .pip {
+    font-size: 0.9rem;
+  }
+
+  .face-badge {
+    width: 2.2rem;
+    font-size: 1.15rem;
+  }
+
+  .face-suit {
+    font-size: 1.45rem;
   }
 
   .solitaire-top-row {
@@ -2783,10 +2814,6 @@ img {
   .solitaire-foundations {
     grid-column: auto;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-
-  .solitaire-waste-fan {
-    min-height: 7.2rem;
   }
 
   .tableau-pile {

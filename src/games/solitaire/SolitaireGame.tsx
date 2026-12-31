@@ -408,7 +408,7 @@ export function SolitaireGame() {
                                 ? 'solitaire-slot waste-slot waste-fanned-card selected-slot'
                                 : 'solitaire-slot waste-slot waste-fanned-card'
                             }
-                            style={{ left: `calc(${idx} * min(1.75rem, 18%))`, zIndex: idx + 1 }}
+                            style={{ left: `calc(${idx} * min(2.35rem, 23%))`, zIndex: idx + 1 }}
                             onClick={isTop ? handleWasteClick : undefined}
                             onDoubleClick={
                               isTop ? () => tryQuickSendToFoundation({ type: 'waste' }) : undefined
@@ -501,6 +501,8 @@ export function SolitaireGame() {
                     currentOffset += pile[i].faceUp ? 1.7 : 0.65
                   }
 
+                  const pileMinHeight = Math.max(22, (offsets[offsets.length - 1] ?? 0) + 11.2)
+
                   return (
                     <div
                       className={
@@ -508,6 +510,7 @@ export function SolitaireGame() {
                           ? 'tableau-pile drop-target'
                           : 'tableau-pile'
                       }
+                      style={{ minHeight: `${pileMinHeight}rem` }}
                       key={pileIndex}
                       onDragEnter={() => setDropTarget(`tableau-${pileIndex}`)}
                       onDragLeave={() =>
