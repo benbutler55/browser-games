@@ -1,19 +1,23 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   createInitialState,
   placeStone,
   pass,
-  getTerritory,
-  calculateScore,
+  getGroup,
+  calculateScoreWithDeadStones,
   BOARD_SIZE,
   type GoState,
   type StoneColor,
   type Cell,
+  type Position,
 } from './gameLogic'
 import { getBestMove, type Difficulty } from './goAi'
+import type { GoWorkerResponse } from './goWorker'
 
 type GameMode = 'local' | 'computer'
+type Phase = 'playing' | 'scoring' | 'finished'
 
 type Scoreboard = {
   black: number
@@ -33,11 +37,14 @@ const difficultyLabels: Record<Difficulty, string> = {
   hard: 'Hard',
 }
 
-const PADDING = 30
+// Standard Go coordinates skip 'I'
+const COL_LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J']
+const ROW_LABELS = ['9', '8', '7', '6', '5', '4', '3', '2', '1']
+
+const PADDING = 38
 const CELL_SIZE = 40
 const SVG_SIZE = CELL_SIZE * (BOARD_SIZE - 1) + PADDING * 2
 
-/** Standard star point (hoshi) positions for a 9x9 board */
 const HOSHI_POINTS: [number, number][] = [
   [2, 2],
   [2, 6],
@@ -46,25 +53,42 @@ const HOSHI_POINTS: [number, number][] = [
   [6, 6],
 ]
 
+function coordLabel(row: number, col: number): string {
+  return `${COL_LABELS[col]}${ROW_LABELS[row]}`
+}
+
 export function GoGame() {
   const [mode, setMode] = useLocalStorage<GameMode>('go-mode', 'local')
   const [difficulty, setDifficulty] = useLocalStorage<Difficulty>('go-difficulty', 'medium')
+  const [playerColor, setPlayerColor] = useLocalStorage<StoneColor>('go-player-color', 'black')
   const [scores, setScores] = useLocalStorage<Scoreboard>('go-scores', defaultScores)
+
   const [gameState, setGameState] = useState<GoState>(() => createInitialState())
-  const [resultRecorded, setResultRecorded] = useState(false)
+  const [history, setHistory] = useState<GoState[]>([])
+  const [phase, setPhase] = useState<Phase>('playing')
+  const [deadKeys, setDeadKeys] = useState<Set<string>>(() => new Set())
+  const [resignedBy, setResignedBy] = useState<StoneColor | null>(null)
 
-  const territory = useMemo(
-    () => (gameState.gameOver ? getTerritory(gameState.board) : null),
-    [gameState.board, gameState.gameOver],
-  )
+  const { play } = useSound()
+  const workerRef = useRef<Worker | null>(null)
+  const requestIdRef = useRef(0)
 
-  const finalScore = useMemo(
-    () => (gameState.gameOver ? calculateScore(gameState.board) : null),
-    [gameState.board, gameState.gameOver],
-  )
+  const aiColor: StoneColor = playerColor === 'black' ? 'white' : 'black'
+  const isAiTurn = mode === 'computer' && phase === 'playing' && gameState.turn === aiColor
 
-  const isRoundOver = gameState.gameOver
-  const isAiTurn = mode === 'computer' && gameState.turn === 'white' && !isRoundOver
+  const deadPositions = useMemo<Position[]>(() => {
+    const out: Position[] = []
+    deadKeys.forEach((key) => {
+      const [r, c] = key.split(',').map(Number)
+      out.push([r, c])
+    })
+    return out
+  }, [deadKeys])
+
+  const scorePreview = useMemo(() => {
+    if (phase === 'playing' || resignedBy !== null) return null
+    return calculateScoreWithDeadStones(gameState.board, deadPositions)
+  }, [gameState.board, deadPositions, phase, resignedBy])
 
   const lastMove =
     gameState.moveHistory.length > 0
@@ -81,71 +105,200 @@ export function GoGame() {
     [setScores],
   )
 
-  // Record result when game ends
-  useEffect(() => {
-    if (isRoundOver && finalScore && !resultRecorded) {
-      const winner: StoneColor = finalScore.black > finalScore.white ? 'black' : 'white'
-      recordResult(winner)
-      setResultRecorded(true)
-    }
-  }, [isRoundOver, finalScore, resultRecorded, recordResult])
+  const applyAiMove = useCallback(
+    (move: Position | 'pass') => {
+      setHistory((h) => [...h, gameState])
+      if (move === 'pass') {
+        const next = pass(gameState)
+        setGameState(next)
+        play('click')
+        if (next.gameOver) {
+          setPhase('scoring')
+          setDeadKeys(new Set())
+        }
+        return
+      }
+      const next = placeStone(gameState, move)
+      if (next) {
+        const captured =
+          next.captures[gameState.turn] > gameState.captures[gameState.turn]
+        setGameState(next)
+        play(captured ? 'pop' : 'move')
+      } else {
+        const passed = pass(gameState)
+        setGameState(passed)
+        play('click')
+        if (passed.gameOver) {
+          setPhase('scoring')
+          setDeadKeys(new Set())
+        }
+      }
+    },
+    [gameState, play],
+  )
 
-  // AI move effect
+  const applyAiMoveRef = useRef(applyAiMove)
+  useEffect(() => {
+    applyAiMoveRef.current = applyAiMove
+  }, [applyAiMove])
+
+  // Persistent MCTS Web Worker
+  useEffect(() => {
+    if (typeof Worker === 'undefined') return
+    const worker = new Worker(new URL('./goWorker.ts', import.meta.url), {
+      type: 'module',
+    })
+    worker.onmessage = (event: MessageEvent<GoWorkerResponse>) => {
+      const { id, move } = event.data
+      if (id !== requestIdRef.current) return
+      applyAiMoveRef.current(move)
+    }
+    workerRef.current = worker
+
+    return () => {
+      worker.terminate()
+      workerRef.current = null
+    }
+  }, [])
+
+  // Trigger AI move off main thread
   useEffect(() => {
     if (!isAiTurn) return
 
+    const reqId = ++requestIdRef.current
     const timer = window.setTimeout(() => {
-      const move = getBestMove(gameState, difficulty)
-      if (move === 'pass') {
-        setGameState((s) => pass(s))
+      if (reqId !== requestIdRef.current) return
+      if (workerRef.current) {
+        workerRef.current.postMessage({ id: reqId, state: gameState, difficulty })
       } else {
-        const result = placeStone(gameState, move)
-        if (result) {
-          setGameState(result)
-        } else {
-          // Fallback to pass if move is invalid
-          setGameState((s) => pass(s))
+        const move = getBestMove(gameState, difficulty)
+        if (reqId === requestIdRef.current) {
+          applyAiMoveRef.current(move)
         }
       }
-    }, 300)
+    }, 180)
 
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+    }
   }, [gameState, difficulty, isAiTurn])
 
   function handleIntersectionClick(row: number, col: number) {
-    if (isRoundOver || isAiTurn) return
+    if (phase === 'scoring') {
+      if (gameState.board[row][col] === null) return
+      const group = getGroup(gameState.board, [row, col])
+      const key0 = `${row},${col}`
+      const markingDead = !deadKeys.has(key0)
+      setDeadKeys((prev) => {
+        const next = new Set(prev)
+        for (const [gr, gc] of group) {
+          const k = `${gr},${gc}`
+          if (markingDead) next.add(k)
+          else next.delete(k)
+        }
+        return next
+      })
+      play('click')
+      return
+    }
 
-    const result = placeStone(gameState, [row, col])
-    if (result) {
-      setGameState(result)
+    if (phase !== 'playing' || isAiTurn) return
+
+    const next = placeStone(gameState, [row, col])
+    if (next) {
+      const captured = next.captures[gameState.turn] > gameState.captures[gameState.turn]
+      setHistory((h) => [...h, gameState])
+      setGameState(next)
+      play(captured ? 'pop' : 'move')
     }
   }
 
   function handlePass() {
-    if (isRoundOver || isAiTurn) return
-    setGameState((s) => pass(s))
+    if (phase !== 'playing' || isAiTurn) return
+    setHistory((h) => [...h, gameState])
+    const next = pass(gameState)
+    setGameState(next)
+    play('click')
+    if (next.gameOver) {
+      setPhase('scoring')
+      setDeadKeys(new Set())
+    }
+  }
+
+  function handleConfirmScore() {
+    if (phase !== 'scoring' || !scorePreview) return
+    const winner: StoneColor = scorePreview.black > scorePreview.white ? 'black' : 'white'
+    recordResult(winner)
+    setPhase('finished')
+    if (mode === 'computer' && winner !== playerColor) {
+      play('fail')
+    } else {
+      play('success')
+    }
+  }
+
+  function handleResumePlay() {
+    if (phase !== 'scoring') return
+    setDeadKeys(new Set())
+    setGameState((s) => ({ ...s, consecutivePasses: 0, gameOver: false }))
+    setPhase('playing')
+    play('click')
   }
 
   function handleResign() {
-    if (isRoundOver) return
-    // The current player resigns, so the opponent wins
-    const winner = gameState.turn === 'black' ? 'white' : 'black'
+    if (phase === 'finished') return
+    requestIdRef.current++
+    const loser = gameState.turn
+    const winner: StoneColor = loser === 'black' ? 'white' : 'black'
     recordResult(winner)
-    setResultRecorded(true)
+    setResignedBy(loser)
+    setPhase('finished')
     setGameState((s) => ({ ...s, gameOver: true }))
+    play(mode === 'computer' && winner !== playerColor ? 'fail' : 'success')
+  }
+
+  function handleUndo() {
+    if (history.length === 0 || phase === 'finished') return
+    requestIdRef.current++
+    const steps = mode === 'computer' && gameState.turn === playerColor && history.length >= 2 ? 2 : 1
+    const idx = Math.max(0, history.length - steps)
+    setGameState(history[idx])
+    setHistory(history.slice(0, idx))
+    setPhase('playing')
+    setDeadKeys(new Set())
+    play('click')
   }
 
   function handleModeChange(nextMode: GameMode) {
     if (nextMode === mode) return
+    requestIdRef.current++
     setMode(nextMode)
     setScores(defaultScores)
     setGameState(createInitialState())
-    setResultRecorded(false)
+    setHistory([])
+    setPhase('playing')
+    setDeadKeys(new Set())
+    setResignedBy(null)
+  }
+
+  function handlePlayerColorChange(nextColor: StoneColor) {
+    if (nextColor === playerColor) return
+    requestIdRef.current++
+    setPlayerColor(nextColor)
+    setGameState(createInitialState())
+    setHistory([])
+    setPhase('playing')
+    setDeadKeys(new Set())
+    setResignedBy(null)
   }
 
   function handleNewGame() {
+    requestIdRef.current++
     setGameState(createInitialState())
-    setResultRecorded(false)
+    setHistory([])
+    setPhase('playing')
+    setDeadKeys(new Set())
+    setResignedBy(null)
   }
 
   function handleResetScores() {
@@ -153,15 +306,20 @@ export function GoGame() {
     handleNewGame()
   }
 
-  const statusMessage = isRoundOver
-    ? finalScore
-      ? finalScore.black > finalScore.white
-        ? `Black wins ${finalScore.black} to ${finalScore.white}.`
-        : `White wins ${finalScore.white} to ${finalScore.black}.`
-      : `Game over. ${gameState.turn === 'black' ? 'White' : 'Black'} wins by resignation.`
-    : isAiTurn
-      ? 'Computer is thinking...'
-      : `${gameState.turn === 'black' ? 'Black' : 'White'} to move.`
+  const statusMessage =
+    phase === 'finished'
+      ? resignedBy
+        ? `${resignedBy === 'black' ? 'White' : 'Black'} wins by resignation.`
+        : scorePreview
+          ? scorePreview.black > scorePreview.white
+            ? `Black wins ${scorePreview.black} to ${scorePreview.white}.`
+            : `White wins ${scorePreview.white} to ${scorePreview.black}.`
+          : 'Game over.'
+      : phase === 'scoring' && scorePreview
+        ? `Mark dead stones, then confirm. Preview: Black ${scorePreview.black} — White ${scorePreview.white}`
+        : isAiTurn
+          ? 'Computer is thinking...'
+          : `${gameState.turn === 'black' ? 'Black' : 'White'} to move.${gameState.consecutivePasses === 1 ? ' (Opponent passed)' : ''}`
 
   function toSvgX(col: number) {
     return PADDING + col * CELL_SIZE
@@ -171,10 +329,69 @@ export function GoGame() {
     return PADDING + row * CELL_SIZE
   }
 
+  function renderCoordinates() {
+    const labels: React.JSX.Element[] = []
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      labels.push(
+        <text
+          key={`col-top-${c}`}
+          x={toSvgX(c)}
+          y={16}
+          textAnchor="middle"
+          fontSize="11"
+          fontWeight="600"
+          fill="#4a3818"
+        >
+          {COL_LABELS[c]}
+        </text>,
+      )
+      labels.push(
+        <text
+          key={`col-bot-${c}`}
+          x={toSvgX(c)}
+          y={SVG_SIZE - 8}
+          textAnchor="middle"
+          fontSize="11"
+          fontWeight="600"
+          fill="#4a3818"
+        >
+          {COL_LABELS[c]}
+        </text>,
+      )
+    }
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      labels.push(
+        <text
+          key={`row-left-${r}`}
+          x={14}
+          y={toSvgY(r) + 4}
+          textAnchor="middle"
+          fontSize="11"
+          fontWeight="600"
+          fill="#4a3818"
+        >
+          {ROW_LABELS[r]}
+        </text>,
+      )
+      labels.push(
+        <text
+          key={`row-right-${r}`}
+          x={SVG_SIZE - 14}
+          y={toSvgY(r) + 4}
+          textAnchor="middle"
+          fontSize="11"
+          fontWeight="600"
+          fill="#4a3818"
+        >
+          {ROW_LABELS[r]}
+        </text>,
+      )
+    }
+    return labels
+  }
+
   function renderGridLines() {
     const lines: React.JSX.Element[] = []
-
-    // Horizontal lines
     for (let r = 0; r < BOARD_SIZE; r++) {
       lines.push(
         <line
@@ -184,12 +401,10 @@ export function GoGame() {
           x2={toSvgX(BOARD_SIZE - 1)}
           y2={toSvgY(r)}
           stroke="#333"
-          strokeWidth={0.8}
+          strokeWidth={0.9}
         />,
       )
     }
-
-    // Vertical lines
     for (let c = 0; c < BOARD_SIZE; c++) {
       lines.push(
         <line
@@ -199,29 +414,21 @@ export function GoGame() {
           x2={toSvgX(c)}
           y2={toSvgY(BOARD_SIZE - 1)}
           stroke="#333"
-          strokeWidth={0.8}
+          strokeWidth={0.9}
         />,
       )
     }
-
     return lines
   }
 
   function renderHoshi() {
     return HOSHI_POINTS.map(([r, c]) => (
-      <circle
-        key={`hoshi-${r}-${c}`}
-        cx={toSvgX(c)}
-        cy={toSvgY(r)}
-        r={3}
-        fill="#333"
-      />
+      <circle key={`hoshi-${r}-${c}`} cx={toSvgX(c)} cy={toSvgY(r)} r={3.2} fill="#333" />
     ))
   }
 
   function renderStones() {
     const stones: React.JSX.Element[] = []
-
     for (let r = 0; r < BOARD_SIZE; r++) {
       for (let c = 0; c < BOARD_SIZE; c++) {
         const cell = gameState.board[r][c]
@@ -230,46 +437,64 @@ export function GoGame() {
         const cx = toSvgX(c)
         const cy = toSvgY(r)
         const isBlack = cell === 'black'
+        const isDead = deadKeys.has(`${r},${c}`)
 
         stones.push(
-          <circle
+          <g
             key={`stone-${r}-${c}`}
-            cx={cx}
-            cy={cy}
-            r={CELL_SIZE * 0.44}
-            fill={isBlack ? '#111' : '#eee'}
-            stroke={isBlack ? '#333' : '#999'}
-            strokeWidth={1.2}
-          />,
-        )
-
-        // Last move indicator
-        if (lastMove && lastMove[0] === r && lastMove[1] === c) {
-          stones.push(
+            style={{ cursor: phase === 'scoring' ? 'pointer' : 'default' }}
+            role={phase === 'scoring' ? 'button' : undefined}
+            tabIndex={phase === 'scoring' ? 0 : undefined}
+            aria-label={
+              phase === 'scoring'
+                ? `Toggle ${cell} group at ${coordLabel(r, c)} as ${isDead ? 'alive' : 'dead'}`
+                : undefined
+            }
+            onClick={phase === 'scoring' ? () => handleIntersectionClick(r, c) : undefined}
+            onKeyDown={
+              phase === 'scoring'
+                ? (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      handleIntersectionClick(r, c)
+                    }
+                  }
+                : undefined
+            }
+          >
             <circle
-              key={`last-${r}-${c}`}
               cx={cx}
               cy={cy}
-              r={4}
-              fill={isBlack ? '#eee' : '#333'}
-            />,
-          )
-        }
+              r={CELL_SIZE * 0.44}
+              fill={isBlack ? '#111' : '#f4f4f4'}
+              stroke={isBlack ? '#333' : '#999'}
+              strokeWidth={1.2}
+              opacity={isDead ? 0.38 : 1}
+            />
+            {isDead && (
+              <>
+                <line x1={cx - 7} y1={cy - 7} x2={cx + 7} y2={cy + 7} stroke="#d93829" strokeWidth={2.4} />
+                <line x1={cx + 7} y1={cy - 7} x2={cx - 7} y2={cy + 7} stroke="#d93829" strokeWidth={2.4} />
+              </>
+            )}
+            {!isDead && lastMove && lastMove[0] === r && lastMove[1] === c && (
+              <circle cx={cx} cy={cy} r={4} fill={isBlack ? '#eee' : '#333'} />
+            )}
+          </g>,
+        )
       }
     }
-
     return stones
   }
 
   function renderTerritory() {
-    if (!territory) return null
-
+    if (!scorePreview) return null
     const markers: React.JSX.Element[] = []
-    const size = CELL_SIZE * 0.22
+    const size = CELL_SIZE * 0.2
 
     for (let r = 0; r < BOARD_SIZE; r++) {
       for (let c = 0; c < BOARD_SIZE; c++) {
-        const owner: Cell = territory[r][c]
+        const owner: Cell = scorePreview.territory[r][c]
         if (!owner) continue
 
         markers.push(
@@ -279,25 +504,24 @@ export function GoGame() {
             y={toSvgY(r) - size}
             width={size * 2}
             height={size * 2}
-            fill={owner === 'black' ? 'rgba(0,0,0,0.35)' : 'rgba(255,255,255,0.55)'}
+            fill={owner === 'black' ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.75)'}
+            stroke={owner === 'black' ? 'none' : 'rgba(0,0,0,0.25)'}
             rx={2}
           />,
         )
       }
     }
-
     return markers
   }
 
   function renderClickTargets() {
-    if (isRoundOver || isAiTurn) return null
-
+    if (phase !== 'playing' || isAiTurn) return null
     const targets: React.JSX.Element[] = []
 
     for (let r = 0; r < BOARD_SIZE; r++) {
       for (let c = 0; c < BOARD_SIZE; c++) {
         if (gameState.board[r][c] !== null) continue
-
+        const label = coordLabel(r, c)
         targets.push(
           <circle
             key={`click-${r}-${c}`}
@@ -306,12 +530,20 @@ export function GoGame() {
             cy={toSvgY(r)}
             r={CELL_SIZE * 0.44}
             fill="transparent"
+            role="button"
+            tabIndex={0}
+            aria-label={`Place ${gameState.turn} stone at ${label}`}
             onClick={() => handleIntersectionClick(r, c)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                handleIntersectionClick(r, c)
+              }
+            }}
           />,
         )
       }
     }
-
     return targets
   }
 
@@ -320,9 +552,9 @@ export function GoGame() {
       <div className="play-header">
         <div>
           <span className="eyebrow">Playable now</span>
-          <h2>Classic Go on a 9x9 board with territory scoring.</h2>
+          <h2>Classic Go on a 9x9 board with area scoring.</h2>
           <p>
-            Play locally against a friend or challenge the MCTS-powered computer at three difficulty levels.
+            Play locally or challenge the off-thread MCTS computer with positional superko and dead-stone scoring.
           </p>
         </div>
         <div className="mode-switch" role="tablist" aria-label="Game mode">
@@ -344,36 +576,60 @@ export function GoGame() {
       <div className="go-layout">
         <div className="go-main">
           {mode === 'computer' && (
-            <div className="mode-switch difficulty-switch" role="tablist" aria-label="Difficulty">
-              {Object.entries(difficultyLabels).map(([value, label]) => (
-                <button
-                  key={value}
-                  className={value === difficulty ? 'segment-button active' : 'segment-button'}
-                  onClick={() => setDifficulty(value as Difficulty)}
-                  role="tab"
-                  aria-selected={value === difficulty}
-                  type="button"
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="action-row" style={{ gap: '0.75rem', flexWrap: 'wrap' }}>
+              <div className="mode-switch difficulty-switch" role="tablist" aria-label="Difficulty">
+                {Object.entries(difficultyLabels).map(([value, label]) => (
+                  <button
+                    key={value}
+                    className={value === difficulty ? 'segment-button active' : 'segment-button'}
+                    onClick={() => setDifficulty(value as Difficulty)}
+                    role="tab"
+                    aria-selected={value === difficulty}
+                    type="button"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="mode-switch" role="tablist" aria-label="Play as">
+                {(['black', 'white'] as StoneColor[]).map((c) => (
+                  <button
+                    key={c}
+                    className={c === playerColor ? 'segment-button active' : 'segment-button'}
+                    onClick={() => handlePlayerColorChange(c)}
+                    role="tab"
+                    aria-selected={c === playerColor}
+                    type="button"
+                  >
+                    Play {c === 'black' ? 'Black' : 'White'}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
           <div className="score-grid">
             <article className="score-card">
               <span className="score-label">
-                {mode === 'computer' ? 'You (Black)' : 'Black wins'}
+                {mode === 'computer'
+                  ? playerColor === 'black'
+                    ? 'You (Black)'
+                    : 'Computer (Black)'
+                  : 'Black wins'}
               </span>
               <strong>{scores.black}</strong>
             </article>
             <article className="score-card">
-              <span className="score-label">Captures</span>
+              <span className="score-label">Captures (B / W)</span>
               <strong>{gameState.captures.black} / {gameState.captures.white}</strong>
             </article>
             <article className="score-card">
               <span className="score-label">
-                {mode === 'computer' ? 'Computer (White)' : 'White wins'}
+                {mode === 'computer'
+                  ? playerColor === 'white'
+                    ? 'You (White)'
+                    : 'Computer (White)'
+                  : 'White wins'}
               </span>
               <strong>{scores.white}</strong>
             </article>
@@ -382,9 +638,11 @@ export function GoGame() {
           <div className="status-panel" aria-live="polite">
             <strong>{statusMessage}</strong>
             <span>
-              {mode === 'computer'
-                ? 'You play as Black. The computer plays White.'
-                : 'Take turns on the same device. Black moves first.'}
+              {phase === 'scoring'
+                ? 'Click any dead stone group to remove it from the score preview, then confirm.'
+                : mode === 'computer'
+                  ? `You play as ${playerColor === 'black' ? 'Black' : 'White'}. Black moves first.`
+                  : 'Take turns on the same device. Black moves first.'}
             </span>
           </div>
 
@@ -392,38 +650,33 @@ export function GoGame() {
             <svg
               className="go-board-svg"
               viewBox={`0 0 ${SVG_SIZE} ${SVG_SIZE}`}
-              aria-label="Go board"
-              role="img"
+              aria-label="9 by 9 Go board"
+              role="group"
             >
-              {/* Wood background */}
               <rect width={SVG_SIZE} height={SVG_SIZE} fill="#dcb35c" rx={6} />
-
-              {/* Grid lines */}
+              {renderCoordinates()}
               {renderGridLines()}
-
-              {/* Star points */}
               {renderHoshi()}
-
-              {/* Territory overlay (when game is over) */}
               {renderTerritory()}
-
-              {/* Stones */}
               {renderStones()}
-
-              {/* Click targets */}
               {renderClickTargets()}
             </svg>
           </div>
 
           <div className="action-row">
-            {isRoundOver ? (
-              <button
-                className="primary-button"
-                onClick={handleNewGame}
-                type="button"
-              >
+            {phase === 'finished' ? (
+              <button className="primary-button" onClick={handleNewGame} type="button">
                 New game
               </button>
+            ) : phase === 'scoring' ? (
+              <>
+                <button className="primary-button" onClick={handleConfirmScore} type="button">
+                  Confirm score
+                </button>
+                <button className="ghost-button" onClick={handleResumePlay} type="button">
+                  Resume play
+                </button>
+              </>
             ) : (
               <>
                 <button
@@ -433,6 +686,14 @@ export function GoGame() {
                   type="button"
                 >
                   Pass
+                </button>
+                <button
+                  className="ghost-button"
+                  onClick={handleUndo}
+                  disabled={history.length === 0}
+                  type="button"
+                >
+                  Undo
                 </button>
                 <button
                   className="ghost-button"
@@ -454,20 +715,19 @@ export function GoGame() {
           <article className="game-detail">
             <strong>How to play</strong>
             <ul className="rule-list">
-              <li>Click an empty intersection to place a stone of your color.</li>
-              <li>Surround opponent stones to capture them and remove them from the board.</li>
-              <li>A stone or group with no adjacent empty points (liberties) is captured.</li>
-              <li>The ko rule prevents immediately recapturing a single stone that was just taken.</li>
-              <li>Pass when you have no useful moves. Two consecutive passes end the game.</li>
+              <li>Click an empty intersection (or focus with Tab and press Enter) to place a stone.</li>
+              <li>Surround opponent groups with zero liberties to capture them.</li>
+              <li>Positional superko forbids repeating any previous board state.</li>
+              <li>Two consecutive passes enter the dead-stone scoring phase.</li>
             </ul>
           </article>
 
           <article className="game-detail">
-            <strong>Scoring</strong>
+            <strong>Chinese area scoring</strong>
             <ul className="rule-list">
-              <li>Your score is the number of your stones on the board plus the empty points you surround (territory).</li>
-              <li>White receives 6.5 points of komi to compensate for Black's first-move advantage.</li>
-              <li>The player with the higher total score wins.</li>
+              <li>Score equals your live stones on the board plus empty intersections you surround.</li>
+              <li>Captures are shown for reference; under Chinese area rules they are already reflected in stones remaining on the board.</li>
+              <li>White receives 6.5 points of komi for moving second.</li>
             </ul>
           </article>
         </aside>

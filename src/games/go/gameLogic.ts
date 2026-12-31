@@ -8,12 +8,24 @@ export interface GoState {
   turn: StoneColor
   captures: { black: number; white: number }
   previousBoard: GoBoard | null
+  boardHistory?: string[]
   consecutivePasses: number
   gameOver: boolean
   moveHistory: Position[]
 }
 
 export const BOARD_SIZE = 9
+
+export function boardHash(board: GoBoard): string {
+  let out = ''
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      const cell = board[r][c]
+      out += cell === 'black' ? 'B' : cell === 'white' ? 'W' : '.'
+    }
+  }
+  return out
+}
 
 export function createInitialState(): GoState {
   const board: GoBoard = Array.from({ length: BOARD_SIZE }, () =>
@@ -24,6 +36,7 @@ export function createInitialState(): GoState {
     turn: 'black',
     captures: { black: 0, white: 0 },
     previousBoard: null,
+    boardHistory: [boardHash(board)],
     consecutivePasses: 0,
     gameOver: false,
     moveHistory: [],
@@ -38,7 +51,7 @@ export function opponentColor(color: StoneColor): StoneColor {
   return color === 'black' ? 'white' : 'black'
 }
 
-function getNeighbors(pos: Position): Position[] {
+export function getNeighbors(pos: Position): Position[] {
   const [row, col] = pos
   const neighbors: Position[] = []
   if (row > 0) neighbors.push([row - 1, col])
@@ -110,7 +123,7 @@ function removeGroup(board: GoBoard, group: Position[]): void {
   }
 }
 
-export function placeStone(state: GoState, pos: Position): GoState | null {
+export function placeStone(state: GoState, pos: Position, trackSuperko = true): GoState | null {
   if (state.gameOver) return null
 
   const [row, col] = pos
@@ -137,7 +150,6 @@ export function placeStone(state: GoState, pos: Position): GoState | null {
       const groupKey = `${nr},${nc}`
       if (checkedGroups.has(groupKey)) continue
       const group = getGroup(newBoard, neighbor)
-      // Mark all stones in this group as checked
       for (const stone of group) {
         checkedGroups.add(`${stone[0]},${stone[1]}`)
       }
@@ -153,9 +165,20 @@ export function placeStone(state: GoState, pos: Position): GoState | null {
     return null
   }
 
-  // Check ko — if resulting board equals previousBoard, move is illegal
+  // Check simple ko (backward compatible with manually constructed states)
   if (state.previousBoard !== null && boardsEqual(newBoard, state.previousBoard)) {
     return null
+  }
+
+  // Check positional superko
+  let nextHistory = state.boardHistory
+  if (trackSuperko) {
+    const hash = boardHash(newBoard)
+    if (state.boardHistory && state.boardHistory.includes(hash)) {
+      return null
+    }
+    const baseHistory = state.boardHistory ?? [boardHash(state.board)]
+    nextHistory = [...baseHistory, hash]
   }
 
   return {
@@ -166,6 +189,7 @@ export function placeStone(state: GoState, pos: Position): GoState | null {
       [currentColor]: state.captures[currentColor] + capturedCount,
     },
     previousBoard: cloneBoard(state.board),
+    boardHistory: nextHistory,
     consecutivePasses: 0,
     gameOver: false,
     moveHistory: [...state.moveHistory, pos],
@@ -179,6 +203,7 @@ export function pass(state: GoState): GoState {
     turn: opponentColor(state.turn),
     captures: { ...state.captures },
     previousBoard: null,
+    boardHistory: state.boardHistory ? [...state.boardHistory] : undefined,
     consecutivePasses: newConsecutivePasses,
     gameOver: newConsecutivePasses >= 2,
     moveHistory: [...state.moveHistory],
@@ -252,7 +277,6 @@ export function calculateScore(board: GoBoard): { black: number; white: number }
   let black = 0
   let white = 0
 
-  // Count stones on board
   for (let r = 0; r < BOARD_SIZE; r++) {
     for (let c = 0; c < BOARD_SIZE; c++) {
       if (board[r][c] === 'black') black++
@@ -260,7 +284,6 @@ export function calculateScore(board: GoBoard): { black: number; white: number }
     }
   }
 
-  // Count territory
   const territory = getTerritory(board)
   for (let r = 0; r < BOARD_SIZE; r++) {
     for (let c = 0; c < BOARD_SIZE; c++) {
@@ -269,8 +292,23 @@ export function calculateScore(board: GoBoard): { black: number; white: number }
     }
   }
 
-  // Add komi for white
+  // Chinese area scoring + 6.5 komi for White
   white += 6.5
 
   return { black, white }
+}
+
+export function calculateScoreWithDeadStones(
+  board: GoBoard,
+  deadPositions: Position[],
+): { black: number; white: number; territory: Cell[][] } {
+  const cleaned = cloneBoard(board)
+  for (const [r, c] of deadPositions) {
+    if (r >= 0 && r < BOARD_SIZE && c >= 0 && c < BOARD_SIZE) {
+      cleaned[r][c] = null
+    }
+  }
+  const territory = getTerritory(cleaned)
+  const { black, white } = calculateScore(cleaned)
+  return { black, white, territory }
 }

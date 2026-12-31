@@ -16,6 +16,7 @@ export type Move = {
   promotion?: PieceType
   castle?: 'kingside' | 'queenside'
   enPassant?: boolean
+  captured?: Piece
 }
 
 export type CastlingRights = {
@@ -32,6 +33,7 @@ export type GameState = {
   enPassantTarget: Position | null
   halfMoveClock: number
   moveHistory: Move[]
+  positionHistory?: string[]
 }
 
 const BACK_RANK: PieceType[] = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook']
@@ -71,19 +73,58 @@ export function createInitialBoard(): Board {
   return board
 }
 
+const PIECE_CODE: Record<PieceType, string> = {
+  king: 'k',
+  queen: 'q',
+  rook: 'r',
+  bishop: 'b',
+  knight: 'n',
+  pawn: 'p',
+}
+
+export function getPositionKey(
+  board: Board,
+  turn: Color,
+  castlingRights: CastlingRights,
+  enPassantTarget: Position | null,
+): string {
+  let key = ''
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const piece = board[r][c]
+      if (!piece) {
+        key += '.'
+      } else {
+        const ch = PIECE_CODE[piece.type]
+        key += piece.color === 'white' ? ch.toUpperCase() : ch
+      }
+    }
+  }
+  key += `|${turn[0]}|`
+  key += castlingRights.whiteKingSide ? 'K' : '-'
+  key += castlingRights.whiteQueenSide ? 'Q' : '-'
+  key += castlingRights.blackKingSide ? 'k' : '-'
+  key += castlingRights.blackQueenSide ? 'q' : '-'
+  key += enPassantTarget ? `|${enPassantTarget[0]},${enPassantTarget[1]}` : '|-'
+  return key
+}
+
 export function createInitialState(): GameState {
+  const board = createInitialBoard()
+  const castlingRights: CastlingRights = {
+    whiteKingSide: true,
+    whiteQueenSide: true,
+    blackKingSide: true,
+    blackQueenSide: true,
+  }
   return {
-    board: createInitialBoard(),
+    board,
     turn: 'white',
-    castlingRights: {
-      whiteKingSide: true,
-      whiteQueenSide: true,
-      blackKingSide: true,
-      blackQueenSide: true,
-    },
+    castlingRights,
     enPassantTarget: null,
     halfMoveClock: 0,
     moveHistory: [],
+    positionHistory: [getPositionKey(board, 'white', castlingRights, null)],
   }
 }
 
@@ -367,11 +408,12 @@ export function getRawMoves(state: GameState, from: Position): Move[] {
   return moves
 }
 
-export function applyMove(state: GameState, move: Move): GameState {
+export function applyMove(state: GameState, move: Move, trackHistory = true): GameState {
   const board = cloneBoard(state.board)
   const { from, to } = move
   const piece = board[from[0]][from[1]]!
-  const captured = board[to[0]][to[1]]
+  const directCapture = board[to[0]][to[1]]
+  let capturedPiece: Piece | undefined = directCapture ? { ...directCapture } : undefined
 
   // Move the piece
   board[to[0]][to[1]] = piece
@@ -384,7 +426,10 @@ export function applyMove(state: GameState, move: Move): GameState {
 
   // Handle en passant capture
   if (move.enPassant) {
-    // The captured pawn is on the same row as the moving pawn, same col as destination
+    const epPawn = board[from[0]][to[1]]
+    if (epPawn) {
+      capturedPiece = { ...epPawn }
+    }
     board[from[0]][to[1]] = null
   }
 
@@ -416,18 +461,18 @@ export function applyMove(state: GameState, move: Move): GameState {
 
   // Rook moves revoke the relevant castling right
   if (piece.type === 'rook') {
-    if (from[0] === 7 && from[1] === 7) newCastlingRights.whiteKingSide = false
-    if (from[0] === 7 && from[1] === 0) newCastlingRights.whiteQueenSide = false
-    if (from[0] === 0 && from[1] === 7) newCastlingRights.blackKingSide = false
-    if (from[0] === 0 && from[1] === 0) newCastlingRights.blackQueenSide = false
+    if (piece.color === 'white' && from[0] === 7 && from[1] === 7) newCastlingRights.whiteKingSide = false
+    if (piece.color === 'white' && from[0] === 7 && from[1] === 0) newCastlingRights.whiteQueenSide = false
+    if (piece.color === 'black' && from[0] === 0 && from[1] === 7) newCastlingRights.blackKingSide = false
+    if (piece.color === 'black' && from[0] === 0 && from[1] === 0) newCastlingRights.blackQueenSide = false
   }
 
-  // Rook captured on starting square revokes castling right
-  if (captured) {
-    if (to[0] === 7 && to[1] === 7) newCastlingRights.whiteKingSide = false
-    if (to[0] === 7 && to[1] === 0) newCastlingRights.whiteQueenSide = false
-    if (to[0] === 0 && to[1] === 7) newCastlingRights.blackKingSide = false
-    if (to[0] === 0 && to[1] === 0) newCastlingRights.blackQueenSide = false
+  // Original rook captured on its starting square revokes that side's castling right
+  if (directCapture && directCapture.type === 'rook') {
+    if (directCapture.color === 'white' && to[0] === 7 && to[1] === 7) newCastlingRights.whiteKingSide = false
+    if (directCapture.color === 'white' && to[0] === 7 && to[1] === 0) newCastlingRights.whiteQueenSide = false
+    if (directCapture.color === 'black' && to[0] === 0 && to[1] === 7) newCastlingRights.blackKingSide = false
+    if (directCapture.color === 'black' && to[0] === 0 && to[1] === 0) newCastlingRights.blackQueenSide = false
   }
 
   // Update en passant target
@@ -437,17 +482,30 @@ export function applyMove(state: GameState, move: Move): GameState {
   }
 
   // Update half-move clock
-  const isCapture = captured !== null || move.enPassant === true
+  const isCapture = directCapture !== null || move.enPassant === true
   const isPawnMove = piece.type === 'pawn'
   const halfMoveClock = (isPawnMove || isCapture) ? 0 : state.halfMoveClock + 1
+  const nextTurn = opponent(state.turn)
+
+  const recordedMove: Move = capturedPiece ? { ...move, captured: capturedPiece } : { ...move }
+
+  let positionHistory: string[] | undefined = state.positionHistory
+  if (trackHistory) {
+    const nextKey = getPositionKey(board, nextTurn, newCastlingRights, enPassantTarget)
+    const baseHistory = state.positionHistory
+      ? state.positionHistory
+      : [getPositionKey(state.board, state.turn, state.castlingRights, state.enPassantTarget)]
+    positionHistory = [...baseHistory, nextKey]
+  }
 
   return {
     board,
-    turn: opponent(state.turn),
+    turn: nextTurn,
     castlingRights: newCastlingRights,
     enPassantTarget,
     halfMoveClock,
-    moveHistory: [...state.moveHistory, move],
+    moveHistory: trackHistory ? [...state.moveHistory, recordedMove] : state.moveHistory,
+    positionHistory,
   }
 }
 
@@ -457,9 +515,7 @@ export function getLegalMoves(state: GameState, from: Position): Move[] {
 
   const rawMoves = getRawMoves(state, from)
   return rawMoves.filter((move) => {
-    const newState = applyMove(state, move)
-    // After the move, check if our own king is in check
-    // Note: applyMove switches the turn, so we check from the perspective of the side that just moved
+    const newState = applyMove(state, move, false)
     return !isInCheck(newState.board, state.turn)
   })
 }
@@ -481,14 +537,16 @@ export type GameResult =
   | { type: 'checkmate'; winner: Color }
   | { type: 'stalemate' }
   | { type: 'insufficient_material' }
+  | { type: 'fifty_move' }
+  | { type: 'threefold_repetition' }
 
 export function hasInsufficientMaterial(board: Board): boolean {
-  const pieces: Piece[] = []
+  const pieces: { piece: Piece; row: number; col: number }[] = []
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
       const piece = board[r][c]
       if (piece) {
-        pieces.push(piece)
+        pieces.push({ piece, row: r, col: c })
       }
     }
   }
@@ -498,17 +556,39 @@ export function hasInsufficientMaterial(board: Board): boolean {
 
   // K+B vs K or K+N vs K
   if (pieces.length === 3) {
-    const nonKing = pieces.find((p) => p.type !== 'king')
-    if (nonKing && (nonKing.type === 'bishop' || nonKing.type === 'knight')) {
+    const nonKing = pieces.find((p) => p.piece.type !== 'king')
+    if (nonKing && (nonKing.piece.type === 'bishop' || nonKing.piece.type === 'knight')) {
       return true
+    }
+  }
+
+  // K+B vs K+B with bishops on same-colored squares
+  if (pieces.length === 4) {
+    const bishops = pieces.filter((p) => p.piece.type === 'bishop')
+    if (bishops.length === 2 && bishops[0].piece.color !== bishops[1].piece.color) {
+      const color0 = (bishops[0].row + bishops[0].col) % 2
+      const color1 = (bishops[1].row + bishops[1].col) % 2
+      if (color0 === color1) {
+        return true
+      }
     }
   }
 
   return false
 }
 
+export function isThreefoldRepetition(state: GameState): boolean {
+  if (!state.positionHistory || state.positionHistory.length < 5) return false
+  const latest = state.positionHistory[state.positionHistory.length - 1]
+  let count = 0
+  for (const key of state.positionHistory) {
+    if (key === latest) count++
+    if (count >= 3) return true
+  }
+  return false
+}
+
 export function getGameResult(state: GameState): GameResult | null {
-  // Check for insufficient material first (can happen regardless of whose turn it is)
   if (hasInsufficientMaterial(state.board)) {
     return { type: 'insufficient_material' }
   }
@@ -516,12 +596,96 @@ export function getGameResult(state: GameState): GameResult | null {
   const legalMoves = getAllLegalMoves(state)
 
   if (legalMoves.length === 0) {
-    // No legal moves — is it checkmate or stalemate?
     if (isInCheck(state.board, state.turn)) {
       return { type: 'checkmate', winner: opponent(state.turn) }
     }
     return { type: 'stalemate' }
   }
 
+  if (state.halfMoveClock >= 100) {
+    return { type: 'fifty_move' }
+  }
+
+  if (isThreefoldRepetition(state)) {
+    return { type: 'threefold_repetition' }
+  }
+
   return null
+}
+
+const SAN_FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+const SAN_RANKS = ['8', '7', '6', '5', '4', '3', '2', '1']
+const SAN_PIECE: Record<PieceType, string> = {
+  king: 'K',
+  queen: 'Q',
+  rook: 'R',
+  bishop: 'B',
+  knight: 'N',
+  pawn: '',
+}
+
+export function formatMoveNotation(prevState: GameState, move: Move): string {
+  const piece = prevState.board[move.from[0]][move.from[1]]
+  if (!piece) return ''
+
+  let notation = ''
+  if (move.castle === 'kingside') {
+    notation = 'O-O'
+  } else if (move.castle === 'queenside') {
+    notation = 'O-O-O'
+  } else {
+    const isCapture =
+      prevState.board[move.to[0]][move.to[1]] !== null || move.enPassant === true
+    const targetSq = `${SAN_FILES[move.to[1]]}${SAN_RANKS[move.to[0]]}`
+
+    if (piece.type === 'pawn') {
+      notation = isCapture ? `${SAN_FILES[move.from[1]]}x${targetSq}` : targetSq
+    } else {
+      const peers = getAllLegalMoves(prevState).filter((m) => {
+        if (m.from[0] === move.from[0] && m.from[1] === move.from[1]) return false
+        if (m.to[0] !== move.to[0] || m.to[1] !== move.to[1]) return false
+        const other = prevState.board[m.from[0]][m.from[1]]
+        return other !== null && other.type === piece.type && other.color === piece.color
+      })
+      let disambig = ''
+      if (peers.length > 0) {
+        const sameFile = peers.some((p) => p.from[1] === move.from[1])
+        const sameRank = peers.some((p) => p.from[0] === move.from[0])
+        if (!sameFile) disambig = SAN_FILES[move.from[1]]
+        else if (!sameRank) disambig = SAN_RANKS[move.from[0]]
+        else disambig = `${SAN_FILES[move.from[1]]}${SAN_RANKS[move.from[0]]}`
+      }
+      notation = `${SAN_PIECE[piece.type]}${disambig}${isCapture ? 'x' : ''}${targetSq}`
+    }
+
+    if (move.promotion) {
+      notation += `=${SAN_PIECE[move.promotion]}`
+    }
+  }
+
+  const nextState = applyMove(prevState, move, false)
+  if (isInCheck(nextState.board, nextState.turn)) {
+    const oppMoves = getAllLegalMoves(nextState)
+    notation += oppMoves.length === 0 ? '#' : '+'
+  }
+
+  return notation
+}
+
+export function formatPgn(notations: string[], result: GameResult | null): string {
+  const parts: string[] = []
+  for (let i = 0; i < notations.length; i += 2) {
+    const moveNum = Math.floor(i / 2) + 1
+    const white = notations[i]
+    const black = notations[i + 1]
+    parts.push(black ? `${moveNum}. ${white} ${black}` : `${moveNum}. ${white}`)
+  }
+  if (result) {
+    if (result.type === 'checkmate') {
+      parts.push(result.winner === 'white' ? '1-0' : '0-1')
+    } else {
+      parts.push('1/2-1/2')
+    }
+  }
+  return parts.join(' ')
 }

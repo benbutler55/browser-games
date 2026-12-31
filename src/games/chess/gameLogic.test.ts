@@ -677,4 +677,61 @@ describe('hasInsufficientMaterial', () => {
   it('returns false for starting position', () => {
     expect(hasInsufficientMaterial(createInitialBoard())).toBe(false)
   })
+
+  it('returns true for K+B vs K+B on same-colored squares', () => {
+    const board = emptyBoard()
+    board[0][0] = { type: 'king', color: 'black' }
+    board[7][7] = { type: 'king', color: 'white' }
+    board[2][2] = { type: 'bishop', color: 'white' } // (2+2)%2 = 0
+    board[4][4] = { type: 'bishop', color: 'black' } // (4+4)%2 = 0
+    expect(hasInsufficientMaterial(board)).toBe(true)
+  })
+
+  it('returns false for K+B vs K+B on opposite-colored squares', () => {
+    const board = emptyBoard()
+    board[0][0] = { type: 'king', color: 'black' }
+    board[7][7] = { type: 'king', color: 'white' }
+    board[2][2] = { type: 'bishop', color: 'white' } // 0
+    board[4][5] = { type: 'bishop', color: 'black' } // 1
+    expect(hasInsufficientMaterial(board)).toBe(false)
+  })
+})
+
+describe('extended draw rules and capture tracking', () => {
+  it('detects 50-move draw when halfMoveClock reaches 100', () => {
+    const board = emptyBoard()
+    board[0][0] = { type: 'king', color: 'black' }
+    board[7][7] = { type: 'king', color: 'white' }
+    board[3][3] = { type: 'rook', color: 'white' }
+    const state = { ...stateFromBoard(board), halfMoveClock: 100 }
+    expect(getGameResult(state)).toEqual({ type: 'fifty_move' })
+  })
+
+  it('detects threefold repetition after repeating the same position three times', () => {
+    let state = createInitialState()
+    // Nf3 Nf6 Ng1 Ng8 x2 returns to start position 3 times total
+    const cycle: [{ from: [number, number]; to: [number, number] }][] = [
+      [{ from: [7, 6], to: [5, 5] }],
+      [{ from: [0, 6], to: [2, 5] }],
+      [{ from: [5, 5], to: [7, 6] }],
+      [{ from: [2, 5], to: [0, 6] }],
+    ]
+    for (let repeat = 0; repeat < 2; repeat++) {
+      for (const [m] of cycle) {
+        state = applyMove(state, m)
+      }
+    }
+    expect(getGameResult(state)).toEqual({ type: 'threefold_repetition' })
+  })
+
+  it('records captured piece accurately even when promoting', () => {
+    const board = emptyBoard()
+    board[0][4] = { type: 'king', color: 'black' }
+    board[7][4] = { type: 'king', color: 'white' }
+    board[1][0] = { type: 'pawn', color: 'white' }
+    board[0][1] = { type: 'knight', color: 'black' }
+    const state = stateFromBoard(board)
+    const next = applyMove(state, { from: [1, 0], to: [0, 1], promotion: 'queen' })
+    expect(next.moveHistory[0].captured).toEqual({ type: 'knight', color: 'black' })
+  })
 })

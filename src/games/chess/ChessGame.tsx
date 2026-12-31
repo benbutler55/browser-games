@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   createInitialState,
   getLegalMoves,
   applyMove,
   getGameResult,
   isInCheck,
+  formatMoveNotation,
+  formatPgn,
   type Color,
   type GameState,
   type Move,
@@ -14,6 +17,7 @@ import {
   type Piece,
 } from './gameLogic'
 import { getBestMove, type Difficulty } from './chessAi'
+import type { ChessWorkerResponse } from './chessWorker'
 
 type GameMode = 'local' | 'computer'
 
@@ -41,66 +45,83 @@ const PIECE_UNICODE: Record<Color, Record<PieceType, string>> = {
   black: { king: '\u265A', queen: '\u265B', rook: '\u265C', bishop: '\u265D', knight: '\u265E', pawn: '\u265F' },
 }
 
+const PIECE_SORT_ORDER: Record<PieceType, number> = {
+  queen: 0,
+  rook: 1,
+  bishop: 2,
+  knight: 3,
+  pawn: 4,
+  king: 5,
+}
+
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1']
 
-const STARTING_PIECES: Record<Color, Record<PieceType, number>> = {
-  white: { king: 1, queen: 1, rook: 2, bishop: 2, knight: 2, pawn: 8 },
-  black: { king: 1, queen: 1, rook: 2, bishop: 2, knight: 2, pawn: 8 },
-}
-
-function countPieces(board: GameState['board']): Record<Color, Record<PieceType, number>> {
-  const counts: Record<Color, Record<PieceType, number>> = {
-    white: { king: 0, queen: 0, rook: 0, bishop: 0, knight: 0, pawn: 0 },
-    black: { king: 0, queen: 0, rook: 0, bishop: 0, knight: 0, pawn: 0 },
-  }
-  for (let r = 0; r < 8; r++) {
-    for (let c = 0; c < 8; c++) {
-      const piece = board[r][c]
-      if (piece) {
-        counts[piece.color][piece.type]++
-      }
-    }
-  }
-  return counts
-}
-
-function getCapturedPieces(board: GameState['board']): Record<Color, Piece[]> {
-  const current = countPieces(board)
+function getCapturedFromHistory(moveHistory: Move[]): Record<Color, Piece[]> {
   const captured: Record<Color, Piece[]> = { white: [], black: [] }
-
-  for (const color of ['white', 'black'] as Color[]) {
-    for (const type of ['queen', 'rook', 'bishop', 'knight', 'pawn'] as PieceType[]) {
-      const missing = STARTING_PIECES[color][type] - current[color][type]
-      for (let i = 0; i < missing; i++) {
-        captured[color].push({ type, color })
-      }
+  for (const move of moveHistory) {
+    if (move.captured) {
+      captured[move.captured.color].push(move.captured)
     }
   }
-
+  captured.white.sort((a, b) => PIECE_SORT_ORDER[a.type] - PIECE_SORT_ORDER[b.type])
+  captured.black.sort((a, b) => PIECE_SORT_ORDER[a.type] - PIECE_SORT_ORDER[b.type])
   return captured
+}
+
+interface ChessSession {
+  current: GameState
+  previousStates: GameState[]
+  notations: string[]
+}
+
+function createSession(): ChessSession {
+  return {
+    current: createInitialState(),
+    previousStates: [],
+    notations: [],
+  }
 }
 
 export function ChessGame() {
   const [mode, setMode] = useLocalStorage<GameMode>('chess-mode', 'local')
   const [difficulty, setDifficulty] = useLocalStorage<Difficulty>('chess-difficulty', 'medium')
+  const [playerColor, setPlayerColor] = useLocalStorage<Color>('chess-player-color', 'white')
   const [scores, setScores] = useLocalStorage<Scoreboard>('chess-scores', defaultScores)
-  const [gameState, setGameState] = useState<GameState>(() => createInitialState())
+  const [session, setSession] = useState<ChessSession>(() => createSession())
   const [selectedSquare, setSelectedSquare] = useState<Position | null>(null)
-  const [lastMove, setLastMove] = useState<Move | null>(null)
   const [pendingPromotion, setPendingPromotion] = useState<{ from: Position; to: Position } | null>(null)
+  const [flipped, setFlipped] = useState(false)
+  const [copiedPgn, setCopiedPgn] = useState(false)
+
+  const { play } = useSound()
+  const workerRef = useRef<Worker | null>(null)
+  const requestIdRef = useRef(0)
+
+  const gameState = session.current
+  const lastMove =
+    gameState.moveHistory.length > 0
+      ? gameState.moveHistory[gameState.moveHistory.length - 1]
+      : null
 
   const result = useMemo(() => getGameResult(gameState), [gameState])
   const inCheck = useMemo(() => isInCheck(gameState.board, gameState.turn), [gameState])
   const isRoundOver = result !== null
-  const isAiThinking = mode === 'computer' && gameState.turn === 'black' && !isRoundOver && !pendingPromotion
+  const aiColor: Color = playerColor === 'white' ? 'black' : 'white'
+  const isAiThinking =
+    mode === 'computer' && gameState.turn === aiColor && !isRoundOver && !pendingPromotion
+
+  const effectiveFlipped = mode === 'computer' ? (playerColor === 'black' ? !flipped : flipped) : flipped
 
   const legalMoves = useMemo(() => {
     if (!selectedSquare || isRoundOver || isAiThinking) return []
     return getLegalMoves(gameState, selectedSquare)
   }, [gameState, selectedSquare, isRoundOver, isAiThinking])
 
-  const capturedPieces = useMemo(() => getCapturedPieces(gameState.board), [gameState.board])
+  const capturedPieces = useMemo(
+    () => getCapturedFromHistory(gameState.moveHistory),
+    [gameState.moveHistory],
+  )
 
   const recordResult = useCallback(
     (gameResult: NonNullable<typeof result>) => {
@@ -116,46 +137,100 @@ export function ChessGame() {
 
   const makeMove = useCallback(
     (move: Move) => {
+      const notation = formatMoveNotation(gameState, move)
       const newState = applyMove(gameState, move)
-      setGameState(newState)
-      setLastMove(move)
+      const recorded = newState.moveHistory[newState.moveHistory.length - 1]
+
+      setSession((prev) => ({
+        current: newState,
+        previousStates: [...prev.previousStates, prev.current],
+        notations: [...prev.notations, notation],
+      }))
       setSelectedSquare(null)
+      setCopiedPgn(false)
 
       const gameResult = getGameResult(newState)
       if (gameResult) {
         recordResult(gameResult)
+        if (gameResult.type === 'checkmate') {
+          if (mode === 'computer' && gameResult.winner !== playerColor) {
+            play('fail')
+          } else {
+            play('success')
+          }
+        } else {
+          play('click')
+        }
+      } else if (isInCheck(newState.board, newState.turn)) {
+        play('hit')
+      } else if (recorded?.captured || move.promotion || move.castle) {
+        play('pop')
+      } else {
+        play('move')
       }
     },
-    [gameState, recordResult],
+    [gameState, mode, playerColor, play, recordResult],
   )
 
-  // AI move effect
+  const makeMoveRef = useRef(makeMove)
+  useEffect(() => {
+    makeMoveRef.current = makeMove
+  }, [makeMove])
+
+  // Persistent Web Worker lifecycle
+  useEffect(() => {
+    if (typeof Worker === 'undefined') return
+    const worker = new Worker(new URL('./chessWorker.ts', import.meta.url), {
+      type: 'module',
+    })
+    worker.onmessage = (event: MessageEvent<ChessWorkerResponse>) => {
+      const { id, move } = event.data
+      if (id !== requestIdRef.current) return
+      if (move) {
+        makeMoveRef.current(move)
+      }
+    }
+    workerRef.current = worker
+
+    return () => {
+      worker.terminate()
+      workerRef.current = null
+    }
+  }, [])
+
+  // AI move trigger (runs off main thread via Worker)
   useEffect(() => {
     if (!isAiThinking) return
 
+    const reqId = ++requestIdRef.current
     const timer = window.setTimeout(() => {
-      const move = getBestMove(gameState, difficulty)
-      if (move) {
-        makeMove(move)
+      if (reqId !== requestIdRef.current) return
+      if (workerRef.current) {
+        workerRef.current.postMessage({ id: reqId, state: gameState, difficulty })
+      } else {
+        const move = getBestMove(gameState, difficulty)
+        if (move && reqId === requestIdRef.current) {
+          makeMoveRef.current(move)
+        }
       }
-    }, 300)
+    }, 180)
 
-    return () => window.clearTimeout(timer)
-  }, [gameState, difficulty, isAiThinking, makeMove])
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [gameState, difficulty, isAiThinking])
 
   function handleSquareClick(row: number, col: number) {
     if (isRoundOver || isAiThinking || pendingPromotion) return
 
     const clickedPiece = gameState.board[row][col]
 
-    // If we have a selected piece, check if this click is a legal move target
     if (selectedSquare) {
       const move = legalMoves.find(
         (m) => m.to[0] === row && m.to[1] === col,
       )
 
       if (move) {
-        // Check if this is a promotion move (there will be multiple moves for the same to-square)
         const promoMoves = legalMoves.filter(
           (m) => m.to[0] === row && m.to[1] === col && m.promotion,
         )
@@ -167,18 +242,15 @@ export function ChessGame() {
         return
       }
 
-      // Clicked on own piece — reselect
       if (clickedPiece && clickedPiece.color === gameState.turn) {
         setSelectedSquare([row, col])
         return
       }
 
-      // Clicked on empty/enemy square that isn't a legal target — deselect
       setSelectedSquare(null)
       return
     }
 
-    // No selection yet — select own piece
     if (clickedPiece && clickedPiece.color === gameState.turn) {
       setSelectedSquare([row, col])
     }
@@ -195,21 +267,55 @@ export function ChessGame() {
     makeMove(move)
   }
 
+  function handleUndo() {
+    if (session.previousStates.length === 0) return
+    requestIdRef.current++
+    setPendingPromotion(null)
+    setSelectedSquare(null)
+    play('click')
+
+    setSession((prev) => {
+      // In vs-computer mode when it's the player's turn, step back 2 plies (AI + player)
+      const steps =
+        mode === 'computer' && prev.current.turn === playerColor && prev.previousStates.length >= 2
+          ? 2
+          : 1
+      const targetIndex = Math.max(0, prev.previousStates.length - steps)
+      return {
+        current: prev.previousStates[targetIndex],
+        previousStates: prev.previousStates.slice(0, targetIndex),
+        notations: prev.notations.slice(0, targetIndex),
+      }
+    })
+  }
+
   function handleModeChange(nextMode: GameMode) {
     if (nextMode === mode) return
+    requestIdRef.current++
     setMode(nextMode)
     setScores(defaultScores)
-    setGameState(createInitialState())
+    setSession(createSession())
     setSelectedSquare(null)
-    setLastMove(null)
     setPendingPromotion(null)
+    setFlipped(false)
+  }
+
+  function handlePlayerColorChange(nextColor: Color) {
+    if (nextColor === playerColor) return
+    requestIdRef.current++
+    setPlayerColor(nextColor)
+    setSession(createSession())
+    setSelectedSquare(null)
+    setPendingPromotion(null)
+    setFlipped(false)
   }
 
   function handleNewGame() {
-    setGameState(createInitialState())
+    requestIdRef.current++
+    setSession(createSession())
     setSelectedSquare(null)
-    setLastMove(null)
     setPendingPromotion(null)
+    setCopiedPgn(false)
   }
 
   function handleResetScores() {
@@ -217,12 +323,28 @@ export function ChessGame() {
     handleNewGame()
   }
 
+  async function handleCopyPgn() {
+    const pgn = formatPgn(session.notations, result)
+    if (!pgn) return
+    try {
+      await navigator.clipboard.writeText(pgn)
+      setCopiedPgn(true)
+      play('click')
+    } catch {
+      setCopiedPgn(false)
+    }
+  }
+
   const statusMessage = result
     ? result.type === 'checkmate'
       ? `Checkmate! ${result.winner === 'white' ? 'White' : 'Black'} wins.`
       : result.type === 'stalemate'
         ? 'Stalemate. The game is a draw.'
-        : 'Draw by insufficient material.'
+        : result.type === 'fifty_move'
+          ? 'Draw by 50-move rule.'
+          : result.type === 'threefold_repetition'
+            ? 'Draw by threefold repetition.'
+            : 'Draw by insufficient material.'
     : isAiThinking
       ? 'Computer is thinking...'
       : inCheck
@@ -264,6 +386,23 @@ export function ChessGame() {
     )
   }
 
+  const rowOrder = effectiveFlipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7]
+  const colOrder = effectiveFlipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7]
+  const topCapturedColor: Color = effectiveFlipped ? 'black' : 'white'
+  const bottomCapturedColor: Color = effectiveFlipped ? 'white' : 'black'
+
+  const movePairs = useMemo(() => {
+    const pairs: { num: number; white: string; black?: string }[] = []
+    for (let i = 0; i < session.notations.length; i += 2) {
+      pairs.push({
+        num: Math.floor(i / 2) + 1,
+        white: session.notations[i],
+        black: session.notations[i + 1],
+      })
+    }
+    return pairs
+  }, [session.notations])
+
   return (
     <article className="game-preview-card playable-card chess-game">
       <div className="play-header">
@@ -271,7 +410,7 @@ export function ChessGame() {
           <span className="eyebrow">Playable now</span>
           <h2>Full chess with castling, en passant, and promotion.</h2>
           <p>
-            Play locally against a friend or challenge the computer at three difficulty levels.
+            Play locally against a friend or challenge the computer (off-thread AI) at three difficulty levels.
           </p>
         </div>
         <div className="mode-switch" role="tablist" aria-label="Game mode">
@@ -293,26 +432,46 @@ export function ChessGame() {
       <div className="chess-layout">
         <div className="chess-main">
           {mode === 'computer' && (
-            <div className="mode-switch difficulty-switch" role="tablist" aria-label="Difficulty">
-              {Object.entries(difficultyLabels).map(([value, label]) => (
-                <button
-                  key={value}
-                  className={value === difficulty ? 'segment-button active' : 'segment-button'}
-                  onClick={() => setDifficulty(value as Difficulty)}
-                  role="tab"
-                  aria-selected={value === difficulty}
-                  type="button"
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="action-row" style={{ gap: '0.75rem', flexWrap: 'wrap' }}>
+              <div className="mode-switch difficulty-switch" role="tablist" aria-label="Difficulty">
+                {Object.entries(difficultyLabels).map(([value, label]) => (
+                  <button
+                    key={value}
+                    className={value === difficulty ? 'segment-button active' : 'segment-button'}
+                    onClick={() => setDifficulty(value as Difficulty)}
+                    role="tab"
+                    aria-selected={value === difficulty}
+                    type="button"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="mode-switch" role="tablist" aria-label="Play as">
+                {(['white', 'black'] as Color[]).map((c) => (
+                  <button
+                    key={c}
+                    className={c === playerColor ? 'segment-button active' : 'segment-button'}
+                    onClick={() => handlePlayerColorChange(c)}
+                    role="tab"
+                    aria-selected={c === playerColor}
+                    type="button"
+                  >
+                    Play {c === 'white' ? 'White' : 'Black'}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
           <div className="score-grid">
             <article className="score-card">
               <span className="score-label">
-                {mode === 'computer' ? 'You (White)' : 'White wins'}
+                {mode === 'computer'
+                  ? playerColor === 'white'
+                    ? 'You (White)'
+                    : 'Computer (White)'
+                  : 'White wins'}
               </span>
               <strong>{scores.white}</strong>
             </article>
@@ -322,7 +481,11 @@ export function ChessGame() {
             </article>
             <article className="score-card">
               <span className="score-label">
-                {mode === 'computer' ? 'Computer (Black)' : 'Black wins'}
+                {mode === 'computer'
+                  ? playerColor === 'black'
+                    ? 'You (Black)'
+                    : 'Computer (Black)'
+                  : 'Black wins'}
               </span>
               <strong>{scores.black}</strong>
             </article>
@@ -332,25 +495,26 @@ export function ChessGame() {
             <strong>{statusMessage}</strong>
             <span>
               {mode === 'computer'
-                ? 'You play as White. The computer plays Black.'
+                ? `You play as ${playerColor === 'white' ? 'White' : 'Black'}. Computer plays ${aiColor === 'white' ? 'White' : 'Black'}.`
                 : 'Take turns on the same device. White moves first.'}
             </span>
           </div>
 
           <div className="chess-captured">
-            {renderCapturedRow('white')}
+            {renderCapturedRow(topCapturedColor)}
           </div>
 
           <div className="chess-board-wrapper">
             <div className="chess-rank-labels" aria-hidden="true">
-              {RANKS.map((rank) => (
-                <span key={rank}>{rank}</span>
+              {rowOrder.map((rowIdx) => (
+                <span key={rowIdx}>{RANKS[rowIdx]}</span>
               ))}
             </div>
             <div>
               <div className="chess-board" role="grid" aria-label="Chess board">
-                {gameState.board.map((row, rowIdx) =>
-                  row.map((cell, colIdx) => {
+                {rowOrder.map((rowIdx) =>
+                  colOrder.map((colIdx) => {
+                    const cell = gameState.board[rowIdx][colIdx]
                     const isLight = (rowIdx + colIdx) % 2 === 0
                     const isSelected =
                       selectedSquare !== null &&
@@ -390,15 +554,15 @@ export function ChessGame() {
                 )}
               </div>
               <div className="chess-file-labels" aria-hidden="true">
-                {FILES.map((file) => (
-                  <span key={file}>{file}</span>
+                {colOrder.map((colIdx) => (
+                  <span key={colIdx}>{FILES[colIdx]}</span>
                 ))}
               </div>
             </div>
           </div>
 
           <div className="chess-captured">
-            {renderCapturedRow('black')}
+            {renderCapturedRow(bottomCapturedColor)}
           </div>
 
           <div className="action-row">
@@ -409,6 +573,21 @@ export function ChessGame() {
             >
               {isRoundOver ? 'New game' : 'Restart game'}
             </button>
+            <button
+              className="ghost-button"
+              onClick={handleUndo}
+              disabled={session.previousStates.length === 0}
+              type="button"
+            >
+              Undo
+            </button>
+            <button
+              className="ghost-button"
+              onClick={() => setFlipped((f) => !f)}
+              type="button"
+            >
+              Flip board
+            </button>
             <button className="ghost-button" onClick={handleResetScores} type="button">
               Reset scores
             </button>
@@ -417,21 +596,60 @@ export function ChessGame() {
 
         <aside className="chess-side">
           <article className="game-detail">
-            <strong>How to play</strong>
-            <ul className="rule-list">
-              <li>Click a piece to select it, then click a highlighted square to move.</li>
-              <li>Capture opponent pieces by moving to their square.</li>
-              <li>Put the opponent's king in checkmate to win the game.</li>
-              <li>If a player has no legal moves and is not in check, the game is a stalemate (draw).</li>
-            </ul>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+              <strong>Move history</strong>
+              <button
+                className="ghost-button"
+                style={{ padding: '0.25rem 0.6rem', fontSize: '0.78rem' }}
+                onClick={handleCopyPgn}
+                disabled={session.notations.length === 0}
+                type="button"
+              >
+                {copiedPgn ? 'Copied PGN' : 'Copy PGN'}
+              </button>
+            </div>
+            {movePairs.length === 0 ? (
+              <p className="muted" style={{ fontSize: '0.85rem', margin: '0.5rem 0 0' }}>
+                No moves yet.
+              </p>
+            ) : (
+              <ol
+                style={{
+                  listStyle: 'none',
+                  padding: 0,
+                  margin: '0.5rem 0 0',
+                  maxHeight: '11rem',
+                  overflowY: 'auto',
+                  display: 'grid',
+                  gap: '0.25rem',
+                  fontSize: '0.85rem',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                }}
+              >
+                {movePairs.map((pair) => (
+                  <li
+                    key={pair.num}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '2.2rem 1fr 1fr',
+                      gap: '0.5rem',
+                    }}
+                  >
+                    <span className="muted">{pair.num}.</span>
+                    <span>{pair.white}</span>
+                    <span>{pair.black ?? ''}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
           </article>
 
           <article className="game-detail">
-            <strong>Special moves</strong>
+            <strong>Special rules</strong>
             <ul className="rule-list">
-              <li><strong>Castling:</strong> Move the king two squares toward a rook to castle, if neither piece has moved and the path is clear.</li>
-              <li><strong>En passant:</strong> A pawn that advances two squares can be captured by an adjacent enemy pawn on the next move.</li>
-              <li><strong>Promotion:</strong> When a pawn reaches the far rank, choose to promote it to a queen, rook, bishop, or knight.</li>
+              <li><strong>Castling:</strong> Move the king two squares toward a rook if neither has moved and the path is safe.</li>
+              <li><strong>En passant &amp; Promotion:</strong> Capturing an adjacent double-stepped pawn and promoting on the far rank are supported.</li>
+              <li><strong>Draws:</strong> Stalemate, insufficient material (including same-color bishops), 50-move rule, and threefold repetition.</li>
             </ul>
           </article>
         </aside>

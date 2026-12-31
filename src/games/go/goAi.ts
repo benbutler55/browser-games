@@ -1,23 +1,29 @@
-import type { GoState, Position, StoneColor } from './gameLogic'
+import type { GoBoard, GoState, Position, StoneColor } from './gameLogic'
 import {
+  BOARD_SIZE,
   placeStone,
   pass,
   calculateScore,
   cloneBoard,
+  getNeighbors,
 } from './gameLogic'
 
 export type Difficulty = 'easy' | 'medium' | 'hard'
 
 const SIMULATION_COUNTS: Record<Difficulty, number> = {
-  easy: 200,
-  medium: 800,
-  hard: 2000,
+  easy: 180,
+  medium: 600,
+  hard: 1400,
 }
 
-const BOARD_SIZE = 9
+const TIME_BUDGET_MS: Record<Difficulty, number> = {
+  easy: 160,
+  medium: 450,
+  hard: 900,
+}
+
 const EXPLORATION_CONSTANT = 1.41
-const MAX_ROLLOUT_MOVES = 81
-const PASS_PROBABILITY = 0.1
+const MAX_ROLLOUT_MOVES = 64
 
 type Move = Position | 'pass'
 
@@ -31,13 +37,39 @@ interface MCTSNode {
   untriedMoves: Move[]
 }
 
+/** True single-point eye heuristic: avoid filling our own safe eyes */
+function isOwnEye(board: GoBoard, pos: Position, color: StoneColor): boolean {
+  const neighbors = getNeighbors(pos)
+  for (const [r, c] of neighbors) {
+    if (board[r][c] !== color) return false
+  }
+  // Check diagonals: allow at most 1 enemy diagonal (0 on edge/corner)
+  const [row, col] = pos
+  let enemyDiags = 0
+  let totalDiags = 0
+  for (const dr of [-1, 1]) {
+    for (const dc of [-1, 1]) {
+      const r = row + dr
+      const c = col + dc
+      if (r >= 0 && r < BOARD_SIZE && c >= 0 && c < BOARD_SIZE) {
+        totalDiags++
+        if (board[r][c] !== null && board[r][c] !== color) {
+          enemyDiags++
+        }
+      }
+    }
+  }
+  return totalDiags === 4 ? enemyDiags <= 1 : enemyDiags === 0
+}
+
 function getLegalMoves(state: GoState): Move[] {
   const moves: Move[] = []
 
   for (let r = 0; r < BOARD_SIZE; r++) {
     for (let c = 0; c < BOARD_SIZE; c++) {
       if (state.board[r][c] === null) {
-        const result = placeStone(state, [r, c])
+        if (isOwnEye(state.board, [r, c], state.turn)) continue
+        const result = placeStone(state, [r, c], true)
         if (result !== null) {
           moves.push([r, c])
         }
@@ -52,7 +84,7 @@ function getLegalMoves(state: GoState): Move[] {
 function createNode(
   state: GoState,
   move: Move | null,
-  parent: MCTSNode | null
+  parent: MCTSNode | null,
 ): MCTSNode {
   const untriedMoves = state.gameOver ? [] : getLegalMoves(state)
   return {
@@ -90,21 +122,11 @@ function selectChild(node: MCTSNode): MCTSNode {
 }
 
 function applyMove(state: GoState, move: Move): GoState {
-  if (move === 'pass') {
-    return pass(state)
-  }
-  const result = placeStone(state, move)
-  // Should not happen if move was legal, but fall back to pass
-  if (result === null) {
-    return pass(state)
-  }
-  return result
+  if (move === 'pass') return pass(state)
+  const result = placeStone(state, move, true)
+  return result ?? pass(state)
 }
 
-/**
- * Selection phase: traverse the tree using UCB1 until we find a node
- * that has untried moves or is terminal.
- */
 function select(node: MCTSNode): MCTSNode {
   let current = node
   while (
@@ -117,9 +139,6 @@ function select(node: MCTSNode): MCTSNode {
   return current
 }
 
-/**
- * Expansion phase: add a child node for a random untried move.
- */
 function expand(node: MCTSNode): MCTSNode {
   if (node.untriedMoves.length === 0 || node.state.gameOver) {
     return node
@@ -137,9 +156,8 @@ function expand(node: MCTSNode): MCTSNode {
 }
 
 /**
- * Simulation (rollout) phase: play random legal moves until the game ends.
- * Includes a small chance of passing to prevent infinite games.
- * Capped at MAX_ROLLOUT_MOVES.
+ * Fast rollout: sample random empty intersections directly instead of validating
+ * all 81 points on every ply.
  */
 function simulate(state: GoState): StoneColor {
   let current: GoState = {
@@ -149,67 +167,54 @@ function simulate(state: GoState): StoneColor {
     previousBoard: state.previousBoard ? cloneBoard(state.previousBoard) : null,
     consecutivePasses: state.consecutivePasses,
     gameOver: state.gameOver,
-    moveHistory: [...state.moveHistory],
+    moveHistory: [],
   }
 
   let movesPlayed = 0
 
   while (!current.gameOver && movesPlayed < MAX_ROLLOUT_MOVES) {
-    // Random chance to pass
-    if (Math.random() < PASS_PROBABILITY) {
-      current = pass(current)
-      movesPlayed++
-      continue
-    }
-
-    // Collect legal placement moves
-    const legalMoves: Position[] = []
+    const empty: Position[] = []
     for (let r = 0; r < BOARD_SIZE; r++) {
       for (let c = 0; c < BOARD_SIZE; c++) {
         if (current.board[r][c] === null) {
-          const result = placeStone(current, [r, c])
-          if (result !== null) {
-            legalMoves.push([r, c])
-          }
+          empty.push([r, c])
         }
       }
     }
 
-    if (legalMoves.length === 0) {
-      // No legal placements, must pass
-      current = pass(current)
-    } else {
-      const randomMove =
-        legalMoves[Math.floor(Math.random() * legalMoves.length)]
-      const result = placeStone(current, randomMove)
-      if (result !== null) {
-        current = result
-      } else {
-        current = pass(current)
+    let moved = false
+    // Randomly sample without replacement until a legal non-eye move is found
+    let remaining = empty.length
+    while (remaining > 0) {
+      const idx = Math.floor(Math.random() * remaining)
+      const candidate = empty[idx]
+      empty[idx] = empty[remaining - 1]
+      remaining--
+
+      if (isOwnEye(current.board, candidate, current.turn)) continue
+      const next = placeStone(current, candidate, false)
+      if (next !== null) {
+        current = next
+        moved = true
+        break
       }
+    }
+
+    if (!moved) {
+      current = pass(current)
     }
 
     movesPlayed++
   }
 
-  // Determine winner by score
   const score = calculateScore(current.board)
   return score.black > score.white ? 'black' : 'white'
 }
 
-/**
- * Backpropagation phase: update win/loss stats up the tree,
- * flipping the result at each level.
- */
 function backpropagate(node: MCTSNode | null, winner: StoneColor): void {
   let current = node
   while (current !== null) {
     current.visits++
-    // The node's parent made the move that led to this state.
-    // If the winner is the opponent of the player whose turn it is at this node,
-    // that means the parent's move was good, so we increment wins.
-    // Equivalently: the node records a win if the winner is NOT the player
-    // who is about to move at this node (because the previous player placed us here).
     if (winner !== current.state.turn) {
       current.wins++
     }
@@ -217,40 +222,32 @@ function backpropagate(node: MCTSNode | null, winner: StoneColor): void {
   }
 }
 
-/**
- * Run MCTS and return the best move for the current player.
- */
-export function getBestMove(
-  state: GoState,
-  difficulty: Difficulty
-): Move {
-  if (state.gameOver) {
+export function getBestMove(state: GoState, difficulty: Difficulty): Move {
+  if (state.gameOver) return 'pass'
+
+  const simulations = SIMULATION_COUNTS[difficulty]
+  const deadline = Date.now() + TIME_BUDGET_MS[difficulty]
+  const root = createNode(state, null, null)
+
+  if (root.untriedMoves.length === 1 && root.untriedMoves[0] === 'pass') {
     return 'pass'
   }
 
-  const simulations = SIMULATION_COUNTS[difficulty]
-  const root = createNode(state, null, null)
-
   for (let i = 0; i < simulations; i++) {
-    // 1. Selection
-    let node = select(root)
+    if (i > 16 && (i & 7) === 0 && Date.now() >= deadline) {
+      break
+    }
 
-    // 2. Expansion
+    let node = select(root)
     if (!node.state.gameOver && node.untriedMoves.length > 0) {
       node = expand(node)
     }
 
-    // 3. Simulation (rollout)
     const winner = simulate(node.state)
-
-    // 4. Backpropagation
     backpropagate(node, winner)
   }
 
-  // Return the child with the most visits (most robust selection)
-  if (root.children.length === 0) {
-    return 'pass'
-  }
+  if (root.children.length === 0) return 'pass'
 
   let bestChild = root.children[0]
   for (const child of root.children) {

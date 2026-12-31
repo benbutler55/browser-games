@@ -1,12 +1,23 @@
 import type { GameState, Move, Board, PieceType } from './gameLogic'
-import { getAllLegalMoves, applyMove, getGameResult } from './gameLogic'
+import {
+  getAllLegalMoves,
+  applyMove,
+  hasInsufficientMaterial,
+  isInCheck,
+} from './gameLogic'
 
 export type Difficulty = 'easy' | 'medium' | 'hard'
 
 const DEPTH_MAP: Record<Difficulty, number> = {
   easy: 2,
-  medium: 4,
-  hard: 5,
+  medium: 3,
+  hard: 4,
+}
+
+const TIME_BUDGET_MS: Record<Difficulty, number> = {
+  easy: 150,
+  medium: 450,
+  hard: 950,
 }
 
 // Material values in centipawns
@@ -20,72 +31,70 @@ const PIECE_VALUES: Record<PieceType, number> = {
 }
 
 // Piece-square tables from white's perspective (row 0 = rank 8, row 7 = rank 1)
-// For black pieces, flip the row index: row -> 7 - row
-
 const PAWN_TABLE: number[][] = [
-  [  0,  0,  0,  0,  0,  0,  0,  0],
-  [ 50, 50, 50, 50, 50, 50, 50, 50],
-  [ 10, 10, 20, 30, 30, 20, 10, 10],
-  [  5,  5, 10, 25, 25, 10,  5,  5],
-  [  0,  0,  0, 20, 20,  0,  0,  0],
-  [  5, -5,-10,  0,  0,-10, -5,  5],
-  [  5, 10, 10,-20,-20, 10, 10,  5],
-  [  0,  0,  0,  0,  0,  0,  0,  0],
+  [0, 0, 0, 0, 0, 0, 0, 0],
+  [50, 50, 50, 50, 50, 50, 50, 50],
+  [10, 10, 20, 30, 30, 20, 10, 10],
+  [5, 5, 10, 25, 25, 10, 5, 5],
+  [0, 0, 0, 20, 20, 0, 0, 0],
+  [5, -5, -10, 0, 0, -10, -5, 5],
+  [5, 10, 10, -20, -20, 10, 10, 5],
+  [0, 0, 0, 0, 0, 0, 0, 0],
 ]
 
 const KNIGHT_TABLE: number[][] = [
-  [-50,-40,-30,-30,-30,-30,-40,-50],
-  [-40,-20,  0,  0,  0,  0,-20,-40],
-  [-30,  0, 10, 15, 15, 10,  0,-30],
-  [-30,  5, 15, 20, 20, 15,  5,-30],
-  [-30,  0, 15, 20, 20, 15,  0,-30],
-  [-30,  5, 10, 15, 15, 10,  5,-30],
-  [-40,-20,  0,  5,  5,  0,-20,-40],
-  [-50,-40,-30,-30,-30,-30,-40,-50],
+  [-50, -40, -30, -30, -30, -30, -40, -50],
+  [-40, -20, 0, 0, 0, 0, -20, -40],
+  [-30, 0, 10, 15, 15, 10, 0, -30],
+  [-30, 5, 15, 20, 20, 15, 5, -30],
+  [-30, 0, 15, 20, 20, 15, 0, -30],
+  [-30, 5, 10, 15, 15, 10, 5, -30],
+  [-40, -20, 0, 5, 5, 0, -20, -40],
+  [-50, -40, -30, -30, -30, -30, -40, -50],
 ]
 
 const BISHOP_TABLE: number[][] = [
-  [-20,-10,-10,-10,-10,-10,-10,-20],
-  [-10,  0,  0,  0,  0,  0,  0,-10],
-  [-10,  0, 10, 10, 10, 10,  0,-10],
-  [-10,  5,  5, 10, 10,  5,  5,-10],
-  [-10,  0,  5, 10, 10,  5,  0,-10],
-  [-10, 10,  5, 10, 10,  5, 10,-10],
-  [-10,  5,  0,  0,  0,  0,  5,-10],
-  [-20,-10,-10,-10,-10,-10,-10,-20],
+  [-20, -10, -10, -10, -10, -10, -10, -20],
+  [-10, 0, 0, 0, 0, 0, 0, -10],
+  [-10, 0, 10, 10, 10, 10, 0, -10],
+  [-10, 5, 5, 10, 10, 5, 5, -10],
+  [-10, 0, 5, 10, 10, 5, 0, -10],
+  [-10, 10, 5, 10, 10, 5, 10, -10],
+  [-10, 5, 0, 0, 0, 0, 5, -10],
+  [-20, -10, -10, -10, -10, -10, -10, -20],
 ]
 
 const ROOK_TABLE: number[][] = [
-  [  0,  0,  0,  0,  0,  0,  0,  0],
-  [  5, 10, 10, 10, 10, 10, 10,  5],
-  [ -5,  0,  0,  0,  0,  0,  0, -5],
-  [ -5,  0,  0,  0,  0,  0,  0, -5],
-  [ -5,  0,  0,  0,  0,  0,  0, -5],
-  [ -5,  0,  0,  0,  0,  0,  0, -5],
-  [ -5,  0,  0,  0,  0,  0,  0, -5],
-  [  0,  0,  0,  5,  5,  0,  0,  0],
+  [0, 0, 0, 0, 0, 0, 0, 0],
+  [5, 10, 10, 10, 10, 10, 10, 5],
+  [-5, 0, 0, 0, 0, 0, 0, -5],
+  [-5, 0, 0, 0, 0, 0, 0, -5],
+  [-5, 0, 0, 0, 0, 0, 0, -5],
+  [-5, 0, 0, 0, 0, 0, 0, -5],
+  [-5, 0, 0, 0, 0, 0, 0, -5],
+  [0, 0, 0, 5, 5, 0, 0, 0],
 ]
 
 const QUEEN_TABLE: number[][] = [
-  [-20,-10,-10, -5, -5,-10,-10,-20],
-  [-10,  0,  0,  0,  0,  0,  0,-10],
-  [-10,  0,  5,  5,  5,  5,  0,-10],
-  [ -5,  0,  5,  5,  5,  5,  0, -5],
-  [  0,  0,  5,  5,  5,  5,  0, -5],
-  [-10,  5,  5,  5,  5,  5,  0,-10],
-  [-10,  0,  5,  0,  0,  0,  0,-10],
-  [-20,-10,-10, -5, -5,-10,-10,-20],
+  [-20, -10, -10, -5, -5, -10, -10, -20],
+  [-10, 0, 0, 0, 0, 0, 0, -10],
+  [-10, 0, 5, 5, 5, 5, 0, -10],
+  [-5, 0, 5, 5, 5, 5, 0, -5],
+  [0, 0, 5, 5, 5, 5, 0, -5],
+  [-10, 5, 5, 5, 5, 5, 0, -10],
+  [-10, 0, 5, 0, 0, 0, 0, -10],
+  [-20, -10, -10, -5, -5, -10, -10, -20],
 ]
 
 const KING_MIDDLEGAME_TABLE: number[][] = [
-  [-30,-40,-40,-50,-50,-40,-40,-30],
-  [-30,-40,-40,-50,-50,-40,-40,-30],
-  [-30,-40,-40,-50,-50,-40,-40,-30],
-  [-30,-40,-40,-50,-50,-40,-40,-30],
-  [-20,-30,-30,-40,-40,-30,-30,-20],
-  [-10,-20,-20,-20,-20,-20,-20,-10],
-  [ 20, 20,  0,  0,  0,  0, 20, 20],
-  [ 20, 30, 10,  0,  0, 10, 30, 20],
+  [-30, -40, -40, -50, -50, -40, -40, -30],
+  [-30, -40, -40, -50, -50, -40, -40, -30],
+  [-30, -40, -40, -50, -50, -40, -40, -30],
+  [-30, -40, -40, -50, -50, -40, -40, -30],
+  [-20, -30, -30, -40, -40, -30, -30, -20],
+  [-10, -20, -20, -20, -20, -20, -20, -10],
+  [20, 20, 0, 0, 0, 0, 20, 20],
+  [20, 30, 10, 0, 0, 10, 30, 20],
 ]
 
 const PST: Record<PieceType, number[][]> = {
@@ -97,10 +106,6 @@ const PST: Record<PieceType, number[][]> = {
   king: KING_MIDDLEGAME_TABLE,
 }
 
-/**
- * Static evaluation of the board position from white's perspective.
- * Positive values favor white, negative values favor black.
- */
 function evaluate(board: Board): number {
   let score = 0
 
@@ -111,13 +116,8 @@ function evaluate(board: Board): number {
 
       const materialValue = PIECE_VALUES[piece.type]
       const table = PST[piece.type]
-
-      // For white pieces, use the table directly
-      // For black pieces, flip the row (7 - row)
       const tableRow = piece.color === 'white' ? row : 7 - row
-      const positionalValue = table[tableRow][col]
-
-      const totalValue = materialValue + positionalValue
+      const totalValue = materialValue + table[tableRow][col]
 
       if (piece.color === 'white') {
         score += totalValue
@@ -130,98 +130,172 @@ function evaluate(board: Board): number {
   return score
 }
 
-/**
- * Alpha-beta minimax search.
- * Returns the evaluation score for the given position.
- */
+/** MVV-LVA move scoring for strong alpha-beta pruning */
+function scoreMove(board: Board, move: Move): number {
+  let score = 0
+  const attacker = board[move.from[0]][move.from[1]]
+  const victim = board[move.to[0]][move.to[1]]
+
+  if (victim && attacker) {
+    score += 10 * PIECE_VALUES[victim.type] - PIECE_VALUES[attacker.type] + 1000
+  } else if (move.enPassant) {
+    score += 1050
+  }
+
+  if (move.promotion) {
+    score += PIECE_VALUES[move.promotion] + 800
+  }
+
+  if (move.castle) {
+    score += 60
+  }
+
+  return score
+}
+
+function orderMoves(board: Board, moves: Move[], preferredMove?: Move): Move[] {
+  return [...moves].sort((a, b) => {
+    if (preferredMove) {
+      const aMatch =
+        a.from[0] === preferredMove.from[0] &&
+        a.from[1] === preferredMove.from[1] &&
+        a.to[0] === preferredMove.to[0] &&
+        a.to[1] === preferredMove.to[1] &&
+        a.promotion === preferredMove.promotion
+      if (aMatch) return -1
+      const bMatch =
+        b.from[0] === preferredMove.from[0] &&
+        b.from[1] === preferredMove.from[1] &&
+        b.to[0] === preferredMove.to[0] &&
+        b.to[1] === preferredMove.to[1] &&
+        b.promotion === preferredMove.promotion
+      if (bMatch) return 1
+    }
+    return scoreMove(board, b) - scoreMove(board, a)
+  })
+}
+
+interface SearchContext {
+  deadline: number
+  aborted: boolean
+  nodes: number
+}
+
 function alphaBeta(
   state: GameState,
   depth: number,
   alpha: number,
   beta: number,
   maximizingPlayer: boolean,
+  ctx: SearchContext,
 ): number {
-  // Check for terminal states
-  const result = getGameResult(state)
-  if (result) {
-    if (result.type === 'checkmate') {
-      // The winner already won — score accordingly
-      // Favor faster checkmates by adding/subtracting depth
-      if (result.winner === 'white') {
-        return 100000 + depth
-      } else {
-        return -100000 - depth
-      }
-    }
-    // Stalemate or insufficient material — draw
+  ctx.nodes++
+  if ((ctx.nodes & 255) === 0 && Date.now() >= ctx.deadline) {
+    ctx.aborted = true
     return 0
   }
 
-  // Leaf node: return static evaluation
+  if (state.halfMoveClock >= 100 || hasInsufficientMaterial(state.board)) {
+    return 0
+  }
+
   if (depth === 0) {
     return evaluate(state.board)
   }
 
   const moves = getAllLegalMoves(state)
+  if (moves.length === 0) {
+    if (isInCheck(state.board, state.turn)) {
+      return state.turn === 'white' ? -100000 - depth : 100000 + depth
+    }
+    return 0
+  }
+
+  const ordered = orderMoves(state.board, moves)
 
   if (maximizingPlayer) {
     let maxEval = -Infinity
-    for (const move of moves) {
-      const newState = applyMove(state, move)
-      const evalScore = alphaBeta(newState, depth - 1, alpha, beta, false)
-      maxEval = Math.max(maxEval, evalScore)
-      alpha = Math.max(alpha, evalScore)
-      if (beta <= alpha) break // Beta cutoff
+    for (const move of ordered) {
+      const newState = applyMove(state, move, false)
+      const evalScore = alphaBeta(newState, depth - 1, alpha, beta, false, ctx)
+      if (ctx.aborted) return 0
+      if (evalScore > maxEval) maxEval = evalScore
+      if (evalScore > alpha) alpha = evalScore
+      if (beta <= alpha) break
     }
     return maxEval
   } else {
     let minEval = Infinity
-    for (const move of moves) {
-      const newState = applyMove(state, move)
-      const evalScore = alphaBeta(newState, depth - 1, alpha, beta, true)
-      minEval = Math.min(minEval, evalScore)
-      beta = Math.min(beta, evalScore)
-      if (beta <= alpha) break // Alpha cutoff
+    for (const move of ordered) {
+      const newState = applyMove(state, move, false)
+      const evalScore = alphaBeta(newState, depth - 1, alpha, beta, true, ctx)
+      if (ctx.aborted) return 0
+      if (evalScore < minEval) minEval = evalScore
+      if (evalScore < beta) beta = evalScore
+      if (beta <= alpha) break
     }
     return minEval
   }
 }
 
 /**
- * Get the best move for the current player at the given difficulty level.
+ * Get the best move for the current player using iterative-deepening alpha-beta search.
  * Returns null if no legal moves are available.
  */
 export function getBestMove(state: GameState, difficulty: Difficulty): Move | null {
   const moves = getAllLegalMoves(state)
   if (moves.length === 0) return null
+  if (moves.length === 1) return moves[0]
 
-  const depth = DEPTH_MAP[difficulty]
+  const maxDepth = DEPTH_MAP[difficulty]
   const isWhite = state.turn === 'white'
+  const deadline = Date.now() + TIME_BUDGET_MS[difficulty]
 
-  let bestMove: Move = moves[0]
-  let bestEval = isWhite ? -Infinity : Infinity
+  let bestMove: Move = orderMoves(state.board, moves)[0]
 
-  for (const move of moves) {
-    const newState = applyMove(state, move)
-    const evalScore = alphaBeta(
-      newState,
-      depth - 1,
-      -Infinity,
-      Infinity,
-      !isWhite, // After white moves, it's black's turn (minimizing), and vice versa
-    )
+  for (let depth = 1; depth <= maxDepth; depth++) {
+    const ctx: SearchContext = {
+      deadline: depth === 1 ? Number.MAX_SAFE_INTEGER : deadline,
+      aborted: false,
+      nodes: 0,
+    }
 
-    if (isWhite) {
-      if (evalScore > bestEval) {
-        bestEval = evalScore
-        bestMove = move
-      }
-    } else {
-      if (evalScore < bestEval) {
-        bestEval = evalScore
-        bestMove = move
+    const ordered = orderMoves(state.board, moves, bestMove)
+    let depthBestMove = ordered[0]
+    let depthBestEval = isWhite ? -Infinity : Infinity
+    let alpha = -Infinity
+    let beta = Infinity
+
+    for (const move of ordered) {
+      const newState = applyMove(state, move, false)
+      const evalScore = alphaBeta(newState, depth - 1, alpha, beta, !isWhite, ctx)
+      if (ctx.aborted) break
+
+      if (isWhite) {
+        if (evalScore > depthBestEval) {
+          depthBestEval = evalScore
+          depthBestMove = move
+        }
+        if (evalScore > alpha) alpha = evalScore
+      } else {
+        if (evalScore < depthBestEval) {
+          depthBestEval = evalScore
+          depthBestMove = move
+        }
+        if (evalScore < beta) beta = evalScore
       }
     }
+
+    if (!ctx.aborted) {
+      bestMove = depthBestMove
+      if (Math.abs(depthBestEval) >= 99000) {
+        break // Forced checkmate found
+      }
+    } else {
+      break
+    }
+
+    if (Date.now() >= deadline) break
   }
 
   return bestMove

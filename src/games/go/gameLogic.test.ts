@@ -363,3 +363,34 @@ describe('getTerritory', () => {
     expect(territory[4][4]).toBeNull()
   })
 })
+
+describe('positional superko and dead-stone scoring', () => {
+  it('rejects repeating an earlier board position via boardHistory', async () => {
+    const { boardHash } = await import('./gameLogic')
+    const state = createInitialState()
+    const s1 = placeStone(state, [0, 0])!
+    // Artificially inject a hypothetical next board hash into boardHistory
+    const preview = placeStone(s1, [0, 1])!
+    const targetHash = boardHash(preview.board)
+    const poisoned = {
+      ...s1,
+      boardHistory: [...(s1.boardHistory ?? []), targetHash],
+    }
+    expect(placeStone(poisoned, [0, 1])).toBeNull()
+  })
+
+  it('scores territory after removing marked dead stones', async () => {
+    const { calculateScoreWithDeadStones } = await import('./gameLogic')
+    const state = createInitialState()
+    // Black surrounds corner (0,0) with a dead white stone inside at (0,0)
+    state.board[0][0] = 'white'
+    state.board[0][1] = 'black'
+    state.board[1][0] = 'black'
+    state.board[1][1] = 'black'
+
+    const { black, white, territory } = calculateScoreWithDeadStones(state.board, [[0, 0]])
+    expect(territory[0][0]).toBe('black')
+    expect(black).toBeGreaterThan(3)
+    expect(white).toBe(6.5)
+  })
+})
