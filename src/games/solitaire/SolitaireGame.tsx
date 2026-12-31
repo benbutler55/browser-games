@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState, type DragEvent } from 'react'
 import { useGameTimer } from '../../lib/useGameTimer'
 import { useKeyboardShortcut } from '../../lib/useKeyboardShortcut'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   autoMoveAvailableCardsToFoundations,
   canAutoComplete,
@@ -42,6 +43,7 @@ export function SolitaireGame() {
   const autoCompletable = useMemo(() => canAutoComplete(gameState), [gameState])
   const selectedCards = selection ? getSelectedCards(gameState, selection) : []
   const { seconds, reset: resetTimer } = useGameTimer(hasStarted && !won && !lost)
+  const { play } = useSound()
 
   const statusMessage = won
     ? 'You solved the deck. Start a new deal to play again.'
@@ -60,11 +62,13 @@ export function SolitaireGame() {
   function commitState(nextState: GameState, moveCount = 1) {
     if (!won && isWon(nextState)) {
       setWins((currentWins) => currentWins + 1)
-    }
-
-    if (!lossRecorded && !isWon(nextState) && !hasLegalMove(nextState, drawCount)) {
+      play('success')
+    } else if (!lossRecorded && !isWon(nextState) && !hasLegalMove(nextState, drawCount)) {
       setLosses((l) => l + 1)
       setLossRecorded(true)
+      play('fail')
+    } else {
+      play('move')
     }
 
     setHistory((prev) => {

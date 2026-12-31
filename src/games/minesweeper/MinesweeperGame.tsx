@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useGameTimer } from '../../lib/useGameTimer'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   chordCells,
   createBoard,
@@ -75,6 +76,7 @@ export function MinesweeperGame() {
   const [board, setBoard] = useState<Cell[]>(() => createBoard(config.rows, config.columns))
   const [phase, setPhase] = useState<Phase>('idle')
   const { seconds: elapsedSeconds, reset: resetTimer } = useGameTimer(phase === 'playing')
+  const { play } = useSound()
 
   const flagsPlaced = useMemo(() => getFlagsPlaced(board), [board])
   const minesLeft = config.mines - flagsPlaced
@@ -156,6 +158,7 @@ export function MinesweeperGame() {
       setBoard(revealAllMines(workingBoard))
       setPhase('lost')
       recordLoss()
+      play('fail')
       return
     }
 
@@ -167,6 +170,9 @@ export function MinesweeperGame() {
 
     if (didWin) {
       recordWin(elapsedSeconds)
+      play('success')
+    } else {
+      play('click')
     }
   }
 
@@ -202,6 +208,7 @@ export function MinesweeperGame() {
     }
 
     setBoard((currentBoard) => toggleFlag(currentBoard, index))
+    play('pop')
   }
 
   function handleCellAction(index: number) {

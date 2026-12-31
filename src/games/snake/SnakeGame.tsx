@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useKeyboardShortcut } from '../../lib/useKeyboardShortcut'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   advanceState,
   changeDirection,
@@ -35,6 +36,9 @@ export function SnakeGame() {
   const [paused, setPaused] = useState(false)
   const [speed, setSpeed] = useLocalStorage<SpeedKey>('snake-speed', 'classic')
   const [highScore, setHighScore] = useLocalStorage('snake-high-score', 0)
+  const { play } = useSound()
+  const prevScoreRef = useRef(0)
+  const prevGameOverRef = useRef(false)
   const directionQueue = useRef<Direction[]>([])
   const currentDirectionRef = useRef<Direction>(state.direction)
   const boardRef = useRef<HTMLDivElement>(null)
@@ -80,12 +84,23 @@ export function SnakeGame() {
     return () => clearInterval(id)
   }, [state.gameOver, paused, speed])
 
-  // Track high score
+  // Track high score & sound cues
   useEffect(() => {
     if (state.score > highScore) {
       setHighScore(state.score)
     }
-  }, [state.score, highScore, setHighScore])
+    if (state.score > prevScoreRef.current) {
+      play('pop')
+    }
+    prevScoreRef.current = state.score
+  }, [state.score, highScore, setHighScore, play])
+
+  useEffect(() => {
+    if (state.gameOver && !prevGameOverRef.current) {
+      play(state.won ? 'success' : 'fail')
+    }
+    prevGameOverRef.current = state.gameOver
+  }, [state.gameOver, state.won, play])
 
   // Keyboard input
   useEffect(() => {

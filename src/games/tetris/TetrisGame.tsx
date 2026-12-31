@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useReducer } from 'react'
+import { useCallback, useEffect, useReducer, useRef } from 'react'
 import { useKeyboardShortcut } from '../../lib/useKeyboardShortcut'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
@@ -66,6 +67,9 @@ export function TetrisGame() {
     () => createInitialTetrisState(),
   )
   const [highScore, setHighScore] = useLocalStorage('tetris-high-score', 0)
+  const { play } = useSound()
+  const prevLinesRef = useRef(0)
+  const prevGameOverRef = useRef(false)
 
   const level = Math.floor(state.lines / 10)
   const speed = Math.max(100, 800 - level * 70)
@@ -76,12 +80,26 @@ export function TetrisGame() {
 
   useKeyboardShortcut('r', restart)
 
-  // Track high score
+  // Track high score & audio cues
   useEffect(() => {
     if (state.score > highScore) {
       setHighScore(state.score)
     }
   }, [state.score, highScore, setHighScore])
+
+  useEffect(() => {
+    if (state.lines > prevLinesRef.current) {
+      play(state.lastCleared >= 4 ? 'levelup' : 'success')
+    }
+    prevLinesRef.current = state.lines
+  }, [state.lines, state.lastCleared, play])
+
+  useEffect(() => {
+    if (state.gameOver && !prevGameOverRef.current) {
+      play('fail')
+    }
+    prevGameOverRef.current = state.gameOver
+  }, [state.gameOver, play])
 
   // Gravity tick — pure atomic dispatch, zero stale board races
   useEffect(() => {

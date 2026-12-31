@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useKeyboardShortcut } from '../../lib/useKeyboardShortcut'
 import { useLocalStorage } from '../../lib/useLocalStorage'
+import { useSound } from '../../lib/useSound'
 import {
   addRandomTile,
   createInitialBoard,
@@ -38,6 +39,7 @@ export function TwentyFortyEightGame() {
   const [score, setScore] = useState(0)
   const [bestScore, setBestScore] = useLocalStorage('twenty48-best-score', 0)
   const [bestTile, setBestTile] = useLocalStorage('twenty48-best-tile', 0)
+  const { play } = useSound()
   const [gameOver, setGameOver] = useState(false)
   const [won, setWon] = useState(false)
   const [keepPlaying, setKeepPlaying] = useState(false)
@@ -95,13 +97,15 @@ export function TwentyFortyEightGame() {
 
       if (hasWon(newBoard) && !won && !keepPlaying) {
         setWon(true)
-      }
-
-      if (!hasAvailableMove(newBoard)) {
+        play('success')
+      } else if (!hasAvailableMove(newBoard)) {
         setGameOver(true)
+        play('fail')
+      } else {
+        play(result.score > 0 ? 'pop' : 'move')
       }
     },
-    [board, score, gameOver, won, keepPlaying, bestScore, bestTile, setBestScore, setBestTile],
+    [board, score, gameOver, won, keepPlaying, bestScore, bestTile, setBestScore, setBestTile, play],
   )
 
   useEffect(() => {

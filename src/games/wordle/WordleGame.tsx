@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useSound } from '../../lib/useSound'
 import {
   evaluateGuess,
   formatShareGrid,
@@ -123,6 +124,7 @@ export function WordleGame() {
   const [stats, setStats] = useState<Stats>(loadStats)
   const [message, setMessage] = useState('')
   const [shakeRow, setShakeRow] = useState(-1)
+  const { play } = useSound()
 
   const state = mode === 'daily' ? dailyState : practiceState
   const setActiveState = mode === 'daily' ? setDailyState : setPracticeState
@@ -186,11 +188,15 @@ export function WordleGame() {
       newStats.maxStreak = Math.max(newStats.maxStreak, newStats.currentStreak)
       newStats.distribution[guesses.length - 1] += 1
       showMessage('Well done!', 3000)
+      play('success')
     } else if (guesses.length >= ROWS) {
       status = 'lost'
       newStats.played += 1
       newStats.currentStreak = 0
       showMessage(state.answer.toUpperCase(), 5000)
+      play('fail')
+    } else {
+      play('click')
     }
 
     if (status !== 'playing') {
@@ -203,7 +209,7 @@ export function WordleGame() {
     if (mode === 'daily') {
       saveDailyState(next)
     }
-  }, [state, stats, mode, setActiveState, showMessage])
+  }, [state, stats, mode, setActiveState, showMessage, play])
 
   const addLetter = useCallback(
     (letter: string) => {
