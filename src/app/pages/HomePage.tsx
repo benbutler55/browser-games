@@ -1,31 +1,39 @@
+import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { GameCard } from '../../components/GameCard'
 import { games } from '../../games/registry'
 
 export function HomePage() {
+  useEffect(() => {
+    document.title = 'Browser Games — Static Arcade Lounge'
+  }, [])
+
+  function scrollToGames() {
+    document.getElementById('games')?.scrollIntoView({ behavior: 'smooth' })
+  }
+
   return (
     <>
       <section className="hero hero-single">
         <div className="panel hero-copy">
-          <span className="eyebrow">Twelve games ready to play</span>
+          <span className="eyebrow">{games.length} games ready to play</span>
           <h1>Choose a game and jump straight in.</h1>
           <p>
-            Pong, Minesweeper, Noughts and Crosses, Solitaire, 2048, Snake,
-            Wordle, Tetris, Sudoku, Chess, Go, and Battleships all run directly in the
-            browser with a simple, static, local-friendly setup.
+            Arcade classics, logic puzzles, board strategy, and card games — all running directly
+            in your browser with local persistence and zero backend required.
           </p>
           <div className="hero-actions">
-            <Link to="/games/pong" className="primary-button">
-              Play Pong
+            <Link to={`/games/${games[0].slug}`} className="primary-button">
+              Play {games[0].name}
             </Link>
-            <a href="#games" className="ghost-button">
+            <button type="button" onClick={scrollToGames} className="ghost-button">
               Browse games
-            </a>
+            </button>
           </div>
           <div className="hero-grid">
             <article className="stat-card">
-              <strong>12 games</strong>
-              <p>All twelve games now playable across three release waves.</p>
+              <strong>{games.length} games</strong>
+              <p>All {games.length} games are playable right now across multiple genres.</p>
             </article>
             <article className="stat-card">
               <strong>Static</strong>

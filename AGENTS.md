@@ -41,4 +41,4 @@ This repository hosts the source code for a browser-based games collection that 
 
 ## Current status
 
-The repository currently provides the app shell, roadmap, navigation, CI and GitHub Pages workflows, and playable implementations of all nine games: `Pong`, `Noughts and Crosses`, `Minesweeper`, `Solitaire`, `2048`, `Snake`, `Wordle`, `Tetris`, and `Sudoku`. Infrastructure additions include a Vitest test suite (163 tests), dark mode with system preference detection, and shared hooks (`useGameTimer`, `useGameStats`, `useKeyboardShortcut`, `useSound`).
+The repository provides the app shell, roadmap, navigation, CI (lint, test, build) and GitHub Pages workflows, lazy-loaded routes, and playable implementations of twelve+ games across Arcade, Puzzle, Strategy, Card, Word, and RPG genres. Infrastructure includes Vitest tests, dark mode with system preference detection, and shared hooks (`useGameTimer`, `useGameStats`, `useKeyboardShortcut`, `useSound`, `useLocalStorage`).

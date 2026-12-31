@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import type { GameDefinition } from '../games/types'
 
 type GameFrameProps = {
@@ -30,7 +31,21 @@ export function GameFrame({ game }: GameFrameProps) {
       </div>
 
       <div id="game-experience">
-        <Experience />
+        {Experience ? (
+          <Suspense
+            fallback={
+              <div className="panel" style={{ padding: '32px', textAlign: 'center' }} role="status">
+                Loading {game.name}…
+              </div>
+            }
+          >
+            <Experience />
+          </Suspense>
+        ) : (
+          <div className="panel" style={{ padding: '32px', textAlign: 'center' }}>
+            {game.name} is coming soon.
+          </div>
+        )}
       </div>
     </section>
   )

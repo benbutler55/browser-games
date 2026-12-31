@@ -1,28 +1,46 @@
-import { BattleshipsGame } from './battleships/BattleshipsGame'
-import { BattleshipsPreview } from './battleships/BattleshipsPreview'
-import { ChessGame } from './chess/ChessGame'
-import { ChessPreview } from './chess/ChessPreview'
-import { GoGame } from './go/GoGame'
-import { GoPreview } from './go/GoPreview'
-import { MinesweeperGame } from './minesweeper/MinesweeperGame'
-import { MinesweeperPreview } from './minesweeper/MinesweeperPreview'
-import { NoughtsAndCrossesGame } from './noughts-and-crosses/NoughtsAndCrossesGame'
-import { NoughtsAndCrossesPreview } from './noughts-and-crosses/NoughtsAndCrossesPreview'
-import { PongGame } from './pong/PongGame'
-import { PongPreview } from './pong/PongPreview'
-import { SolitaireGame } from './solitaire/SolitaireGame'
-import { SolitairePreview } from './solitaire/SolitairePreview'
-import { SnakeGame } from './snake/SnakeGame'
-import { SnakePreview } from './snake/SnakePreview'
-import { SudokuGame } from './sudoku/SudokuGame'
-import { SudokuPreview } from './sudoku/SudokuPreview'
-import { TwentyFortyEightGame } from './twenty-forty-eight/TwentyFortyEightGame'
-import { TwentyFortyEightPreview } from './twenty-forty-eight/TwentyFortyEightPreview'
-import { TetrisGame } from './tetris/TetrisGame'
-import { TetrisPreview } from './tetris/TetrisPreview'
-import { WordleGame } from './wordle/WordleGame'
-import { WordlePreview } from './wordle/WordlePreview'
+import { lazy } from 'react'
 import type { GameDefinition } from './types'
+
+const BattleshipsGame = lazy(() =>
+  import('./battleships/BattleshipsGame').then((m) => ({ default: m.BattleshipsGame })),
+)
+const ChessGame = lazy(() =>
+  import('./chess/ChessGame').then((m) => ({ default: m.ChessGame })),
+)
+const GoGame = lazy(() =>
+  import('./go/GoGame').then((m) => ({ default: m.GoGame })),
+)
+const MinesweeperGame = lazy(() =>
+  import('./minesweeper/MinesweeperGame').then((m) => ({ default: m.MinesweeperGame })),
+)
+const NoughtsAndCrossesGame = lazy(() =>
+  import('./noughts-and-crosses/NoughtsAndCrossesGame').then((m) => ({
+    default: m.NoughtsAndCrossesGame,
+  })),
+)
+const PongGame = lazy(() =>
+  import('./pong/PongGame').then((m) => ({ default: m.PongGame })),
+)
+const SolitaireGame = lazy(() =>
+  import('./solitaire/SolitaireGame').then((m) => ({ default: m.SolitaireGame })),
+)
+const SnakeGame = lazy(() =>
+  import('./snake/SnakeGame').then((m) => ({ default: m.SnakeGame })),
+)
+const SudokuGame = lazy(() =>
+  import('./sudoku/SudokuGame').then((m) => ({ default: m.SudokuGame })),
+)
+const TwentyFortyEightGame = lazy(() =>
+  import('./twenty-forty-eight/TwentyFortyEightGame').then((m) => ({
+    default: m.TwentyFortyEightGame,
+  })),
+)
+const TetrisGame = lazy(() =>
+  import('./tetris/TetrisGame').then((m) => ({ default: m.TetrisGame })),
+)
+const WordleGame = lazy(() =>
+  import('./wordle/WordleGame').then((m) => ({ default: m.WordleGame })),
+)
 
 export const games: GameDefinition[] = [
   {
@@ -30,6 +48,8 @@ export const games: GameDefinition[] = [
     name: 'Battleships',
     genre: 'Strategy',
     status: 'Playable',
+    icon: '⚓',
+    estimatedTime: '5–10 min',
     description:
       'Deploy your fleet on a 10x10 grid and take turns firing at the enemy. Hunt, sink, and adapt against AI difficulty tiers.',
     tags: ['Turn-based', 'AI opponent', 'Grid tactics'],
@@ -41,7 +61,6 @@ export const games: GameDefinition[] = [
     controls: 'Click your board to place ships, then click enemy cells to fire shots.',
     initialMode: 'Single-player vs AI with easy, medium, and hard difficulty levels.',
     expansionPath: 'Local two-player mode, no-touching placement rules, and richer battle telemetry.',
-    preview: BattleshipsPreview,
     playable: BattleshipsGame,
   },
   {
@@ -49,18 +68,19 @@ export const games: GameDefinition[] = [
     name: 'Pong',
     genre: 'Arcade',
     status: 'Playable',
+    icon: '🏓',
+    estimatedTime: '2–5 min',
     description:
       'A responsive paddle game with keyboard controls, a paced AI opponent, and a clean single-screen layout.',
-    tags: ['Realtime', 'Keyboard', 'Canvas-friendly'],
+    tags: ['Realtime', 'Keyboard', 'Local 2P'],
     highlights: [
       'Single-player vs AI and local two-player are both live.',
-      'Match settings now cover difficulty, target score, and overall pace.',
+      'Match settings cover difficulty, target score, and overall pace.',
       'Touch controls are available for mobile-friendly play.',
     ],
-    controls: 'Keyboard and touch controls are both supported.',
+    controls: 'W/S or Arrow keys, Space to pause/serve. Touch paddles on mobile.',
     initialMode: 'One-player vs AI or local two-player, with adjustable match settings.',
     expansionPath: 'Sound design, richer match modifiers, and presentation polish.',
-    preview: PongPreview,
     playable: PongGame,
   },
   {
@@ -68,18 +88,19 @@ export const games: GameDefinition[] = [
     name: 'Minesweeper',
     genre: 'Puzzle',
     status: 'Playable',
+    icon: '💣',
+    estimatedTime: '3–10 min',
     description:
-      'A modern take on the classic deduction puzzle with preset boards, timer tracking, and first-click safety.',
+      'A modern take on the classic deduction puzzle with preset and custom boards, timer tracking, and first-click safety.',
     tags: ['Grid logic', 'Persistence', 'Difficulty presets'],
     highlights: [
-      'Beginner, intermediate, and expert board sizes.',
+      'Beginner, intermediate, expert, and custom board sizes.',
       'First click is always safe and opens space cleanly.',
-      'State model now supports difficulty persistence and best-time history.',
+      'Best times and win/loss stats persist locally.',
     ],
-    controls: 'Mouse or touch for reveal and flag actions.',
-    initialMode: 'Classic single-board play with three preset difficulty levels.',
-    expansionPath: 'Custom boards, stat history, hints, and accessibility helpers.',
-    preview: MinesweeperPreview,
+    controls: 'Click to reveal, right-click or toggle Flag mode to flag, click numbers to chord.',
+    initialMode: 'Classic single-board play with preset and custom difficulty levels.',
+    expansionPath: 'Hints, keyboard navigation, and accessibility helpers.',
     playable: MinesweeperGame,
   },
   {
@@ -87,18 +108,19 @@ export const games: GameDefinition[] = [
     name: 'Noughts and Crosses',
     genre: 'Strategy',
     status: 'Playable',
+    icon: '✕○',
+    estimatedTime: '1–2 min',
     description:
-      'The fastest route to proving the game architecture: compact rules, clear end states, and reusable UI patterns.',
-    tags: ['Turn-based', 'Local multiplayer', 'AI-ready'],
+      'Compact strategy classic with local two-player sessions and tiered AI difficulty.',
+    tags: ['Turn-based', 'Local multiplayer', 'AI opponent'],
     highlights: [
-      'First build target for validating shared game-shell patterns.',
-      'Includes local two-player play and an unbeatable computer mode.',
-      'Uses reusable board, score, and round-status patterns that later games can borrow.',
+      'Includes local two-player play and computer opponent modes.',
+      'Instant win-line highlights and clean score tracking.',
+      'Fast rematches with keyboard and touch support.',
     ],
-    controls: 'Click or tap a square to place a mark.',
-    initialMode: 'Two-player local play or a one-player mode against the computer.',
-    expansionPath: 'Simple AI, score streaks, board themes, and keyboard navigation.',
-    preview: NoughtsAndCrossesPreview,
+    controls: 'Click, tap, or use keys 1–9 to place a mark.',
+    initialMode: 'Two-player local play or one-player mode against the computer.',
+    expansionPath: 'Best-of-N match series and board themes.',
     playable: NoughtsAndCrossesGame,
   },
   {
@@ -106,18 +128,19 @@ export const games: GameDefinition[] = [
     name: 'Solitaire',
     genre: 'Card game',
     status: 'Playable',
+    icon: '♠',
+    estimatedTime: '5–15 min',
     description:
-      'Klondike draw-three with approachable card movement, clear pile states, and room for richer interaction later.',
-    tags: ['Card logic', 'Drag and drop', 'State validation'],
+      'Klondike Solitaire with draw-one and draw-three support, smooth card movement, undo, and clear pile validation.',
+    tags: ['Card logic', 'Undo', 'Klondike'],
     highlights: [
-      'Klondike draw-three is now live with stock, waste, foundations, and tableau rules.',
-      'Move validation lives in pure logic helpers where possible.',
-      'Cards can be moved with click-to-move or drag-and-drop interactions.',
+      'Full stock, waste, foundation, and tableau Klondike rules.',
+      'Click-to-move, double-click to foundation, and drag support.',
+      'Win/loss tracking and clean move validation.',
     ],
-    controls: 'Click-to-move first, drag support layered in with care.',
-    initialMode: 'Classic Klondike draw-three with stock, waste, foundations, and tableau.',
-    expansionPath: 'Undo, hints, scoring, and themed decks.',
-    preview: SolitairePreview,
+    controls: 'Click or drag cards between piles; double-click to send to foundation.',
+    initialMode: 'Classic Klondike Solitaire with draw-three and draw-one options.',
+    expansionPath: 'Hints, scoring, and themed decks.',
     playable: SolitaireGame,
   },
   {
@@ -125,18 +148,19 @@ export const games: GameDefinition[] = [
     name: '2048',
     genre: 'Puzzle',
     status: 'Playable',
+    icon: '2048',
+    estimatedTime: '5–10 min',
     description:
       'Slide tiles on a 4x4 grid to merge matching numbers. Reach the 2048 tile to win, with undo and swipe support.',
     tags: ['Swipe', 'Undo', 'High score'],
     highlights: [
-      'Arrow keys and swipe gestures for mobile.',
+      'Arrow keys, WASD, and swipe gestures for mobile.',
       'Undo support with up to 20 moves of history.',
       'Best score and best tile tracking.',
     ],
-    controls: 'Arrow keys or swipe on mobile.',
+    controls: 'Arrow keys, WASD, or swipe. U to undo, R to restart.',
     initialMode: 'Classic 4x4 board with score tracking.',
     expansionPath: 'Animations, tile themes, and board size options.',
-    preview: TwentyFortyEightPreview,
     playable: TwentyFortyEightGame,
   },
   {
@@ -144,18 +168,19 @@ export const games: GameDefinition[] = [
     name: 'Snake',
     genre: 'Arcade',
     status: 'Playable',
+    icon: '🐍',
+    estimatedTime: '2–5 min',
     description:
       'Guide a growing snake to collect food on a 20x20 grid. Arrow keys, WASD, and swipe gestures supported.',
     tags: ['Realtime', 'Swipe', 'High score'],
     highlights: [
-      'Arrow keys and WASD for desktop, swipe gestures for mobile.',
-      'Direction input queue prevents missed rapid inputs.',
+      'Arrow keys and WASD for desktop, swipe gestures and touch controls for mobile.',
+      'Single-step direction input queue prevents accidental self-collisions.',
       'High score tracking with localStorage persistence.',
     ],
-    controls: 'Arrow keys, WASD, or swipe. Space to pause.',
+    controls: 'Arrow keys, WASD, or swipe. Space to pause, R to restart.',
     initialMode: 'Classic snake on a 20x20 grid.',
     expansionPath: 'Speed levels, obstacles, and wrap-around mode.',
-    preview: SnakePreview,
     playable: SnakeGame,
   },
   {
@@ -163,18 +188,19 @@ export const games: GameDefinition[] = [
     name: 'Wordle',
     genre: 'Word',
     status: 'Playable',
+    icon: 'W',
+    estimatedTime: '2–5 min',
     description:
-      'Guess the daily five-letter word in six tries with color-coded feedback for each letter.',
-    tags: ['Daily puzzle', 'Keyboard', 'Word game'],
+      'Guess the five-letter word in six tries with colour-coded feedback, daily challenge, and unlimited practice mode.',
+    tags: ['Daily puzzle', 'Practice mode', 'Word game'],
     highlights: [
-      'Daily word seeded by date for consistent play.',
+      'Daily word seeded consistently by UTC date plus separate Practice mode.',
       'On-screen virtual keyboard with letter state tracking.',
-      'Game state and win/loss stats persisted in localStorage.',
+      'Win/loss stats and streaks persisted in localStorage.',
     ],
     controls: 'Type letters, Enter to submit, Backspace to delete. On-screen keyboard also available.',
-    initialMode: 'Daily word puzzle with six attempts.',
-    expansionPath: 'Hard mode, streak tracking, share results, and extended word list.',
-    preview: WordlePreview,
+    initialMode: 'Daily word puzzle and unlimited practice mode with six attempts.',
+    expansionPath: 'Hard mode, share results, and high-contrast palette.',
     playable: WordleGame,
   },
   {
@@ -182,18 +208,19 @@ export const games: GameDefinition[] = [
     name: 'Tetris',
     genre: 'Arcade',
     status: 'Playable',
+    icon: '▦',
+    estimatedTime: '5–15 min',
     description:
-      'Classic block-stacking game with seven piece types, rotation, ghost piece preview, and level progression.',
-    tags: ['Realtime', 'Keyboard', 'High score'],
+      'Classic block-stacking game with seven piece types, rotation with wall kicks, ghost piece preview, and level progression.',
+    tags: ['Realtime', 'Keyboard', 'Touch'],
     highlights: [
-      'Seven piece types with four rotation states and wall kicks.',
+      'Seven piece types with four rotation states and wall/floor kicks.',
       'Ghost piece shows landing position.',
-      'Level progression speeds up the drop rate.',
+      'Level progression speeds up the drop rate, with mobile controls.',
     ],
-    controls: 'Arrow keys to move and rotate, X to hard drop, Space to pause.',
+    controls: 'Arrows to move/rotate, X to hard drop, Space to pause. Touch bar on mobile.',
     initialMode: 'Classic Tetris with score, lines, and level tracking.',
-    expansionPath: 'Hold piece, T-spin detection, and multiplayer.',
-    preview: TetrisPreview,
+    expansionPath: 'Hold piece, 7-bag randomizer, and lock delay.',
     playable: TetrisGame,
   },
   {
@@ -201,18 +228,19 @@ export const games: GameDefinition[] = [
     name: 'Sudoku',
     genre: 'Puzzle',
     status: 'Playable',
+    icon: '9×9',
+    estimatedTime: '5–20 min',
     description:
-      'Classic number-placement puzzle with backtracking generator, pencil marks, and three difficulty levels.',
+      'Classic number-placement puzzle with backtracking generator, pencil marks, hints, undo, and three difficulty levels.',
     tags: ['Grid logic', 'Keyboard', 'Persistence'],
     highlights: [
-      'Backtracking puzzle generator with easy, medium, and hard presets.',
+      'Puzzle generator with easy, medium, and hard presets.',
       'Pencil mark mode for tracking candidate numbers.',
       'Conflict highlighting shows invalid placements instantly.',
     ],
-    controls: 'Click to select, number keys to fill, arrow keys to navigate. Backspace to clear.',
+    controls: 'Click or arrow keys to select, 1–9 to fill, Backspace to clear, P for pencil mode.',
     initialMode: 'Classic 9x9 Sudoku with difficulty selection.',
-    expansionPath: 'Hints, undo support, and puzzle rating.',
-    preview: SudokuPreview,
+    expansionPath: 'Daily Sudoku seed and timed leaderboards.',
     playable: SudokuGame,
   },
   {
@@ -220,18 +248,19 @@ export const games: GameDefinition[] = [
     name: 'Chess',
     genre: 'Strategy',
     status: 'Playable',
+    icon: '♞',
+    estimatedTime: '10–30 min',
     description:
       'Full chess with castling, en passant, promotion, and checkmate detection. Three AI difficulty levels powered by alpha-beta pruning.',
     tags: ['Turn-based', 'AI opponent', 'Strategy'],
     highlights: [
-      'Complete chess rules including castling, en passant, and pawn promotion.',
-      'Three AI difficulty levels using alpha-beta search with piece-square tables.',
+      'Complete chess rules including castling, en passant, promotion, and draw rules.',
+      'Three AI difficulty levels running off the main thread.',
       'Local two-player and vs computer modes with score tracking.',
     ],
     controls: 'Click to select a piece, then click a highlighted square to move.',
     initialMode: 'Two-player local play or vs computer with adjustable difficulty.',
-    expansionPath: 'Move history notation, undo, opening book, and timed matches.',
-    preview: ChessPreview,
+    expansionPath: 'Opening book and timed blitz matches.',
     playable: ChessGame,
   },
   {
@@ -239,18 +268,19 @@ export const games: GameDefinition[] = [
     name: 'Go',
     genre: 'Strategy',
     status: 'Playable',
+    icon: '⚫⚪',
+    estimatedTime: '10–20 min',
     description:
       'Classic Go on a 9x9 board with territory scoring, ko rule, and suicide prevention. Three AI difficulty levels powered by Monte Carlo tree search.',
     tags: ['Turn-based', 'AI opponent', 'Strategy'],
     highlights: [
       'Full Go rules including captures, ko, and suicide prevention.',
-      'Territory scoring with komi compensation for White.',
+      'Chinese area scoring with komi compensation for White.',
       'MCTS-based AI with easy, medium, and hard difficulty levels.',
     ],
     controls: 'Click an empty intersection to place a stone. Use buttons to pass or resign.',
     initialMode: 'Two-player local play or vs computer with adjustable difficulty.',
-    expansionPath: 'Larger board sizes, game review, move tree, and SGF export.',
-    preview: GoPreview,
+    expansionPath: 'Larger board sizes, move tree, and SGF export.',
     playable: GoGame,
   },
 ]

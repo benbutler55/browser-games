@@ -1,9 +1,17 @@
-import type { ComponentType } from 'react'
+import type { ComponentType, LazyExoticComponent } from 'react'
+
+export type GameGenre =
+  | 'Arcade'
+  | 'Puzzle'
+  | 'Strategy'
+  | 'Card game'
+  | 'Word'
+  | 'RPG'
 
 export type GameDefinition = {
   slug: string
   name: string
-  genre: string
+  genre: GameGenre
   status: 'Planned' | 'Framework Ready' | 'Playable'
   description: string
   tags: string[]
@@ -11,6 +19,8 @@ export type GameDefinition = {
   controls: string
   initialMode: string
   expansionPath: string
-  preview: ComponentType
-  playable?: ComponentType
+  icon?: string
+  estimatedTime?: string
+  preview?: ComponentType
+  playable?: ComponentType | LazyExoticComponent<ComponentType>
 }

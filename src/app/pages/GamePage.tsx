@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { GameFrame } from '../../components/GameFrame'
 import { getGameBySlug } from '../../games/registry'
@@ -5,6 +6,12 @@ import { getGameBySlug } from '../../games/registry'
 export function GamePage() {
   const { slug = '' } = useParams()
   const game = getGameBySlug(slug)
+
+  useEffect(() => {
+    document.title = game
+      ? `${game.name} — Browser Games`
+      : 'Game Not Found — Browser Games'
+  }, [game])
 
   if (!game) {
     return (
